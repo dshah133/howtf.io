@@ -1,0 +1,598 @@
+<!DOCTYPE html><html lang="en" data-theme="light"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>howtf does a NIC write directly into GPU memory? · howtf.io</title><meta name="description" content="A ground-up walk through DMA, RDMA, PCIe BARs, memory registration, MKeys, nvidia-peermem, and DMA-BUF. Part 1 of Memory Registration, All the Way Down."><meta name="author" content="Deep Shah"><meta name="generator" content="Astro v7.0.7"><link rel="canonical" href="https://howtf.io/blog/nic-writes-directly-into-gpu-memory/"><link rel="icon" href="/favicon.svg" type="image/svg+xml"><link rel="alternate" type="application/rss+xml" title="howtf.io" href="/rss.xml"><meta property="og:title" content="howtf does a NIC write directly into GPU memory? · howtf.io"><meta property="og:description" content="A ground-up walk through DMA, RDMA, PCIe BARs, memory registration, MKeys, nvidia-peermem, and DMA-BUF. Part 1 of Memory Registration, All the Way Down."><meta property="og:type" content="article"><meta property="og:url" content="https://howtf.io/blog/nic-writes-directly-into-gpu-memory/"><meta property="og:site_name" content="howtf.io"><meta property="og:image" content="https://howtf.io/og/blog/nic-writes-directly-into-gpu-memory.png"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta name="twitter:card" content="summary_large_image"><meta name="twitter:title" content="howtf does a NIC write directly into GPU memory? · howtf.io"><meta name="twitter:description" content="A ground-up walk through DMA, RDMA, PCIe BARs, memory registration, MKeys, nvidia-peermem, and DMA-BUF. Part 1 of Memory Registration, All the Way Down."><meta name="twitter:image" content="https://howtf.io/og/blog/nic-writes-directly-into-gpu-memory.png"><link rel="preload" href="/fonts/iAWriterQuattroS-Regular.woff2" as="font" type="font/woff2" crossorigin><script>
+      ;(() => {
+        let theme = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"
+        try {
+          const saved = localStorage.getItem("howtf-theme")
+          if (saved === "dark" || saved === "light") theme = saved
+        } catch {}
+        document.documentElement.dataset.theme = theme
+      })()
+    </script><script type="application/ld+json">{"@context":"https://schema.org","@type":"BlogPosting","headline":"howtf does a NIC write directly into GPU memory?","description":"A ground-up walk through DMA, RDMA, PCIe BARs, memory registration, MKeys, nvidia-peermem, and DMA-BUF. Part 1 of Memory Registration, All the Way Down.","keywords":"rdma, gpudirect, pcie, linux","datePublished":"2026-08-03T00:00:00.000Z","dateModified":"2026-09-05T00:00:00.000Z","url":"https://howtf.io/blog/nic-writes-directly-into-gpu-memory/","mainEntityOfPage":"https://howtf.io/blog/nic-writes-directly-into-gpu-memory/","isPartOf":{"@type":"CreativeWorkSeries","name":"Memory Registration, All the Way Down","url":"https://howtf.io/series/memory-registration-all-the-way-down/"},"image":"https://howtf.io/og/blog/nic-writes-directly-into-gpu-memory.png","author":{"@type":"Person","name":"Deep Shah","url":"https://howtf.io","sameAs":["https://www.linkedin.com/in/shde/"]}}</script><script type="application/ld+json">{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"howtf.io","item":"https://howtf.io/"},{"@type":"ListItem","position":2,"name":"Memory Registration, All the Way Down","item":"https://howtf.io/series/memory-registration-all-the-way-down/"},{"@type":"ListItem","position":3,"name":"howtf does a NIC write directly into GPU memory?","item":"https://howtf.io/blog/nic-writes-directly-into-gpu-memory/"}]}</script><!-- GoatCounter analytics (free, no cookies). count.js skips localhost. --><script data-goatcounter="https://dshah.goatcounter.com/count" async src="https://gc.zgo.at/count.js"></script><script>
+      // Count clicks on links that leave howtf.io (e.g. to howtf-examples) as
+      // GoatCounter events named "ext:<url>". count() sends via sendBeacon, so
+      // the hit survives the page navigating away.
+      ;(() => {
+        const onClick = (e) => {
+          if (e.type === "auxclick" && e.button !== 1) return // middle button only
+          const a = e.target instanceof Element && e.target.closest("a[href]")
+          if (!a || a.host === location.host || !/^https?:$/.test(a.protocol)) return
+          window.goatcounter?.count?.({
+            path: "ext:" + a.href,
+            title: (a.textContent || "").trim().slice(0, 100),
+            event: true,
+          })
+        }
+        document.addEventListener("click", onClick)
+        document.addEventListener("auxclick", onClick) // middle-click opens a new tab
+      })()
+    </script><link rel="stylesheet" href="/_astro/Base.CdQRqgCt.css"></head><body id="top"><a class="skip-link" href="#main">Skip to content</a><header class="site-header"><a class="wordmark" href="/" aria-label="howtf.io home"><svg class="site-mark" viewBox="0 0 48 48" width="32" height="32" aria-hidden="true" focusable="false"><path fill="currentColor" d="M6 28l18 9 18-9v6l-18 9-18-9z"></path><path fill="currentColor" d="M6 19l18 9 18-9v6l-18 9-18-9z"></path><path fill="currentColor" fill-rule="evenodd" d="M3 10 21 1l18 9v5l-18 9-18-9zm10 0 8 4 8-4-8-4z"></path><path fill="var(--accent)" d="m35 17 5-2.5 5 2.5-5 2.5z"></path></svg>howtf.io</a><nav aria-label="Main navigation"><a href="/blog/" aria-current="page">posts</a><a href="/series/">series</a><a href="/about/">about</a></nav><button type="button" class="theme-toggle" aria-label="Switch to dark theme"><span class="theme-disc" aria-hidden="true"></span><span data-theme-name>Light</span></button></header><div class="reading-bar" aria-hidden="true" inert><a href="/" class="reading-home" aria-label="howtf.io home"><svg class="site-mark" viewBox="0 0 48 48" width="32" height="32" aria-hidden="true" focusable="false"><path fill="currentColor" d="M6 28l18 9 18-9v6l-18 9-18-9z"></path><path fill="currentColor" d="M6 19l18 9 18-9v6l-18 9-18-9z"></path><path fill="currentColor" fill-rule="evenodd" d="M3 10 21 1l18 9v5l-18 9-18-9zm10 0 8 4 8-4-8-4z"></path><path fill="var(--accent)" d="m35 17 5-2.5 5 2.5-5 2.5z"></path></svg></a><a href="#main" class="reading-location"><span class="reading-index"></span><span class="reading-heading">howtf does a NIC write directly into GPU memory?</span></a><button type="button" data-open-contents>Contents</button><button type="button" class="theme-toggle" aria-label="Switch to dark theme"><span class="theme-disc" aria-hidden="true"></span></button><a href="#main" class="reading-top" aria-label="Back to article title">↑</a></div><main class="page post-page" id="main"><header class="post-header"><h1>howtf does a NIC write directly into GPU memory?</h1><p class="dek">A ground-up walk through DMA, RDMA, PCIe BARs, memory registration, MKeys, nvidia-peermem, and DMA-BUF. Part 1 of Memory Registration, All the Way Down.</p><p class="meta"><b>Deep Shah</b><span>Aug 3, 2026</span><span>updated Sep 5, 2026</span><span>18 min read</span><span class="chip-pill">Memory Registration, All the Way Down · Part 1</span></p></header><div class="post-grid"><nav class="rail" aria-label="table of contents" data-toc><details class="rail-toc" open><summary class="rail-title">backtrace</summary><ol><li><a href="#1-start-with-dma-not-rdma"><span class="fno">#0</span><span>Start with DMA, not RDMA</span></a></li><li><a href="#2-rdma-is-network-triggered-dma-into-registered-memory"><span class="fno">#1</span><span>RDMA is network-triggered DMA into registered memory</span></a></li><li><a href="#3-pcie-is-an-addressed-fabric"><span class="fno">#2</span><span>PCIe is an addressed fabric</span></a></li><li><a href="#4-a-pci-bar-is-a-request-for-an-address-window"><span class="fno">#3</span><span>A PCI BAR is a request for an address window</span></a></li><li class="sub"><a href="#bar0-and-bar1-on-an-nvidia-gpu"><span>BAR0 and BAR1 on an NVIDIA GPU</span></a></li><li class="sub"><a href="#resizable-bar"><span>Resizable BAR</span></a></li><li><a href="#5-there-is-no-single-physical-address"><span class="fno">#4</span><span>There is no single “physical address”</span></a></li><li class="sub"><a href="#cpu-process-virtual-address"><span>CPU process virtual address</span></a></li><li class="sub"><a href="#cuda-virtual-address"><span>CUDA virtual address</span></a></li><li class="sub"><a href="#dma-address"><span>DMA address</span></a></li><li class="sub"><a href="#mr-iova"><span>MR IOVA</span></a></li><li><a href="#6-what-memory-registration-actually-builds"><span class="fno">#5</span><span>What memory registration actually builds</span></a></li><li class="sub"><a href="#protection-domain"><span>Protection domain</span></a></li><li class="sub"><a href="#lkey"><span>lkey</span></a></li><li class="sub"><a href="#rkey"><span>rkey</span></a></li><li class="sub"><a href="#mkey-mtt-and-pas"><span>MKey, MTT, and PAS</span></a></li><li><a href="#7-registering-ordinary-cpu-memory"><span class="fno">#6</span><span>Registering ordinary CPU memory</span></a></li><li class="sub"><a href="#71-account-the-pin"><span>7.1 Account the pin</span></a></li><li class="sub"><a href="#72-pin-the-pages"><span>7.2 Pin the pages</span></a></li><li class="sub"><a href="#73-build-a-scattergather-representation"><span>7.3 Build a scatter/gather representation</span></a></li><li class="sub"><a href="#74-dma-map-it-for-the-rnic"><span>7.4 DMA-map it for the RNIC</span></a></li><li><a href="#8-why-gpu-memory-needs-a-broker"><span class="fno">#7</span><span>Why GPU memory needs a broker</span></a></li><li><a href="#9-legacy-gpudirect-registration-with-nvidia-peermem"><span class="fno">#8</span><span>Legacy GPUDirect registration with nvidia-peermem</span></a></li><li class="sub"><a href="#91-claim-the-range"><span>9.1 Claim the range</span></a></li><li class="sub"><a href="#92-map-for-this-rnic"><span>9.2 Map for this RNIC</span></a></li><li class="sub"><a href="#93-hand-the-mappings-to-mlx5"><span>9.3 Hand the mappings to mlx5</span></a></li><li class="sub"><a href="#cpu-memory-through-the-same-probe"><span>CPU memory through the same probe</span></a></li><li><a href="#10-dma-buf-replaces-the-private-ownership-exchange"><span class="fno">#9</span><span>DMA-BUF replaces the private ownership exchange</span></a></li><li class="sub"><a href="#what-dma-buf-does-not-change"><span>What DMA-BUF does not change</span></a></li><li><a href="#11-one-rdma-write-all-the-way-to-vram"><span class="fno">#10</span><span>One RDMA write, all the way to VRAM</span></a></li><li class="sub"><a href="#step-1-a-posts-a-work-request"><span>Step 1: A posts a work request</span></a></li><li class="sub"><a href="#step-2-as-rnic-reads-the-source"><span>Step 2: A’s RNIC reads the source</span></a></li><li class="sub"><a href="#step-3-packets-cross-the-network"><span>Step 3: packets cross the network</span></a></li><li class="sub"><a href="#step-4-bs-rnic-validates-the-capability"><span>Step 4: B’s RNIC validates the capability</span></a></li><li class="sub"><a href="#step-5-the-rnic-translates-the-mr-address"><span>Step 5: the RNIC translates the MR address</span></a></li><li class="sub"><a href="#step-6-the-rnic-issues-pcie-writes"><span>Step 6: the RNIC issues PCIe writes</span></a></li><li class="sub"><a href="#step-7-the-gpu-consumes-the-data"><span>Step 7: the GPU consumes the data</span></a></li><li><a href="#12-why-bar1-was-such-a-plausible-suspect"><span class="fno">#11</span><span>Why BAR1 was such a plausible suspect</span></a></li><li><a href="#13-the-machine-model-to-carry-forward"><span class="fno">#12</span><span>The machine model to carry forward</span></a></li><li class="sub"><a href="#ordinary-host-memory"><span>Ordinary host memory</span></a></li><li class="sub"><a href="#gpu-memory-through-nvidia-peermem"><span>GPU memory through nvidia-peermem</span></a></li><li class="sub"><a href="#gpu-memory-through-dma-buf"><span>GPU memory through DMA-BUF</span></a></li><li><a href="#source-map"><span class="fno">#13</span><span>Source map</span></a></li></ol></details></nav><article class="article"><div class="article-body"><p>The original production logs are no longer available, but the failure line was in this family:</p>
+<div class="expressive-code"><link rel="stylesheet" href="/_astro/ec.2h6ab.css"><script type="module" src="/_astro/ec.0vx5m.js"></script><figure class="frame"><figcaption class="header"></figcaption><pre data-language="text"><code><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">Call to ibv_reg_mr_iova2 failed with error Cannot allocate memory</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="Call to ibv_reg_mr_iova2 failed with error Cannot allocate memory"><div></div></button></div></figure></div>
+<p>The <code>ibv</code> prefix comes from <strong>InfiniBand Verbs</strong>, the userspace programming interface exposed by <code>libibverbs</code>. The same verbs model is also used by ConnectX adapters carrying RoCE; “verbs” names the programming interface, not necessarily the wire protocol.</p>
+<p>The first searches led to familiar suspects: locked-memory limits, BAR1 exhaustion, driver mismatches, too many registered regions, and an unhealthy adapter. To distinguish them, we needed to understand what registration builds.</p>
+<p>We’ll follow the address translations from a userspace buffer to the RNIC and GPU. The <a href="/blog/gpu-registration-failure-from-host-ram/">production failure</a> comes in Part 2, followed by the <a href="/blog/pinned-memory-still-needs-to-move/">Linux pinning conflict</a> in Part 3.</p>
+<blockquote>
+<p><strong>Scope note.</strong> The hardware model here is an NVIDIA H100-class GPU and a ConnectX-7-class RDMA NIC on Linux. The interfaces are verified against the public NVIDIA Collective Communications Library (NCCL), rdma-core, Linux’s <code>mlx5</code> ConnectX driver, and NVIDIA driver source. Hardware implementations change, so names such as MTT and PAS should be read as the concrete mlx5 form of a more general idea: a device-side translation from an address in a memory region to DMA-reachable pages.</p>
+</blockquote>
+<hr>
+<h2 id="1-start-with-dma-not-rdma">1. Start with DMA, not RDMA</h2>
+<p>A CPU normally moves data with loads and stores:</p>
+<div class="expressive-code"><figure class="frame"><figcaption class="header"></figcaption><pre data-language="text"><code><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">CPU load from A</span></div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">CPU store to B</span></div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">CPU load from A+8</span></div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">CPU store to B+8</span></div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">...</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="CPU load from ACPU store to BCPU load from A+8CPU store to B+8..."><div></div></button></div></figure></div>
+<p>That is a terrible way to move a large packet. The CPU would spend its time acting as a copy engine.</p>
+<p><strong>Direct Memory Access</strong>, or DMA, gives the copy engine to the device. The CPU still sets the operation up. It allocates descriptors, tells the device where they are, rings a doorbell, and handles completion. But once the operation is running, the device issues the memory transactions itself.</p>
+<div class="expressive-code"><figure class="frame"><figcaption class="header"></figcaption><pre data-language="text"><code><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">                </span></span><span style="--0:#ebdbb2;--1:#3c3836">setup                       data movement</span></div></div><div class="ec-line"><div class="code">
+</div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">CPU  -----------------------------&gt;  device DMA engine</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">      </span></span><span style="--0:#ebdbb2;--1:#3c3836">descriptor: source, length,          |</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">      </span></span><span style="--0:#ebdbb2;--1:#3c3836">destination, permissions             | memory reads/writes</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">                                            </span></span><span style="--0:#ebdbb2;--1:#3c3836">v</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">                                      </span></span><span style="--0:#ebdbb2;--1:#3c3836">system memory</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="                setup                       data movementCPU  ----------------------------->  device DMA engine      descriptor: source, length,          |      destination, permissions             | memory reads/writes                                            v                                      system memory"><div></div></button></div></figure></div>
+<p>“Direct” does not mean “the CPU has no involvement.” It means the CPU is not executing one instruction per transferred cache line.</p>
+<p>A network adapter already needs DMA. For transmit, it reads packet bytes from memory. For receive, it writes packet bytes into memory. Conventional networking normally puts kernel-owned buffers in the middle:</p>
+<div class="expressive-code"><figure class="frame"><figcaption class="header"></figcaption><pre data-language="text"><code><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">application buffer</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">      </span></span><span style="--0:#ebdbb2;--1:#3c3836">|</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">      </span></span><span style="--0:#ebdbb2;--1:#3c3836">| copy / protocol processing</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">      </span></span><span style="--0:#ebdbb2;--1:#3c3836">v</span></div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">kernel socket buffer</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">      </span></span><span style="--0:#ebdbb2;--1:#3c3836">|</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">      </span></span><span style="--0:#ebdbb2;--1:#3c3836">| NIC DMA</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">      </span></span><span style="--0:#ebdbb2;--1:#3c3836">v</span></div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">network</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="application buffer      |      | copy / protocol processing      vkernel socket buffer      |      | NIC DMA      vnetwork"><div></div></button></div></figure></div>
+<p>RDMA changes who is allowed to name the final memory and how much of the CPU networking stack sits in the data path.</p>
+<hr>
+<h2 id="2-rdma-is-network-triggered-dma-into-registered-memory">2. RDMA is network-triggered DMA into registered memory</h2>
+<p>Consider two machines, A and B. A process on B owns a buffer. It wants A to write directly into that buffer.</p>
+<p>B cannot safely tell A, “write to virtual address <code>0x7f...</code>.” That address belongs to B’s process page tables. A’s NIC cannot walk them, and B may not even keep the same physical pages underneath that virtual range.</p>
+<p>Instead, B registers the range with its local RDMA NIC—an <strong>RNIC</strong>, or RDMA-capable NIC. InfiniBand documentation often calls the same class of device a <strong>Host Channel Adapter (HCA)</strong>. Registration creates a memory region, usually shortened to <strong>MR</strong>. B then gives A two important values:</p>
+<div class="expressive-code"><figure class="frame"><figcaption class="header"></figcaption><pre data-language="text"><code><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">remote address: where inside the MR to start</span></div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">rkey:           the capability authorizing remote access</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="remote address: where inside the MR to startrkey:           the capability authorizing remote access"><div></div></button></div></figure></div>
+<p>A posts an RDMA-write work request containing its local source buffer and B’s remote address and <code>rkey</code>.</p>
+<figure class="frame diagram">
+  <span class="frame-title">fig. 1 · RDMA is network-triggered DMA into registered memory</span>
+  <div class="diagram-body">
+    <svg viewBox="0 0 720 330" role="img" aria-label="Diagram: on machine A, an application posts an RDMA write to its local RNIC. RNIC A sends network packets to RNIC B on machine B. RNIC B validates the rkey, checks bounds, translates the address, and performs a DMA write into the target buffer that machine B's application registered in advance. The remote CPU does not copy the payload.">
+      <defs>
+        <marker id="p1f1a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <path d="M 0 0 L 10 5 L 0 10 z" fill="var(--muted)"/>
+        </marker>
+        <marker id="p1f1b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <path d="M 0 0 L 10 5 L 0 10 z" fill="var(--accent)"/>
+        </marker>
+      </defs>
+      <g font-family="var(--font-mono)" font-size="11">
+        <rect x="20" y="24" width="310" height="264" fill="none" stroke="var(--muted)" stroke-width="1.2"/>
+        <text x="34" y="44" fill="var(--muted)">machine A</text>
+        <rect x="390" y="24" width="310" height="264" fill="none" stroke="var(--muted)" stroke-width="1.2"/>
+        <text x="404" y="44" fill="var(--muted)">machine B</text>
+        <rect x="50" y="60" width="250" height="38" fill="none" stroke="var(--muted)" stroke-width="1"/>
+        <text x="175" y="83" text-anchor="middle" fill="var(--text)">application</text>
+        <rect x="420" y="60" width="250" height="38" fill="none" stroke="var(--muted)" stroke-width="1"/>
+        <text x="545" y="76" text-anchor="middle" fill="var(--text)">application</text>
+        <text x="545" y="91" text-anchor="middle" font-size="10" fill="var(--muted)">owns the target buffer</text>
+        <rect x="50" y="168" width="250" height="42" fill="var(--seg)" opacity="0.14"/>
+        <rect x="50" y="168" width="250" height="42" fill="none" stroke="var(--seg)" stroke-width="1.5"/>
+        <text x="175" y="193" text-anchor="middle" fill="var(--seg)">RNIC A</text>
+        <rect x="420" y="168" width="250" height="42" fill="var(--seg)" opacity="0.14"/>
+        <rect x="420" y="168" width="250" height="42" fill="none" stroke="var(--seg)" stroke-width="1.5"/>
+        <text x="545" y="193" text-anchor="middle" fill="var(--seg)">RNIC B</text>
+        <rect x="420" y="244" width="250" height="34" fill="var(--accent)" opacity="0.14"/>
+        <rect x="420" y="244" width="250" height="34" fill="none" stroke="var(--accent)" stroke-width="1.8"/>
+        <text x="545" y="265" text-anchor="middle" fill="var(--accent)">target memory · registered MR</text>
+      </g>
+      <g stroke="var(--muted)" stroke-width="1.4" fill="none" marker-end="url(#p1f1a)">
+        <path d="M 175 98 L 175 164"/>
+        <path d="M 300 185 L 416 185"/>
+        <path d="M 300 193 L 416 193"/>
+      </g>
+      <g stroke="var(--accent)" stroke-width="1.4" fill="none" marker-end="url(#p1f1b)">
+        <path d="M 545 210 L 545 240"/>
+        <path d="M 545 98 C 700 110, 706 200, 674 250"/>
+      </g>
+      <g font-family="var(--font-display)" font-size="10" fill="var(--muted)">
+        <text x="185" y="120" >post RDMA write</text>
+        <text x="185" y="133">local: addr + lkey</text>
+        <text x="185" y="146">remote: addr + rkey</text>
+        <text x="358" y="172" text-anchor="middle">network packets</text>
+        <text x="556" y="222">validate rkey · translate · DMA write</text>
+      </g>
+      <text x="652" y="140" text-anchor="end" font-family="var(--font-display)" font-size="10" fill="var(--accent)">registered in advance,</text>
+      <text x="652" y="153" text-anchor="end" font-family="var(--font-display)" font-size="10" fill="var(--accent)">rkey handed to A</text>
+      <text x="360" y="316" text-anchor="middle" font-family="var(--font-display)" font-size="11" fill="var(--accent)">the remote CPU never copies the payload. "registered in advance" carries this series.</text>
+    </svg>
+    <p class="legend">
+      <span><span class="k" style="background:var(--seg)"></span>RNIC</span>
+      <span><span class="k" style="background:var(--accent)"></span>registered memory region</span>
+    </p>
+  </div>
+</figure>
+<p>The remote CPU does not copy the payload. It may have participated earlier—creating the queue pair, registering memory, exchanging metadata—but the data can arrive without a receive-side system call for every transfer. The registration mechanism described here is shared by InfiniBand and RDMA over Converged Ethernet (RoCE), even though their network transports differ.</p>
+<blockquote>
+<p><strong>RDMA lets a remote peer cause a local NIC to perform DMA against memory that was registered in advance.</strong></p>
+</blockquote>
+<hr>
+<h2 id="3-pcie-is-an-addressed-fabric">3. PCIe is an addressed fabric</h2>
+<p>The GPU and RNIC are PCIe devices. It is tempting to picture PCIe as a collection of wires connecting devices to the CPU. A better model for this story is an <strong>addressed transaction fabric</strong>.</p>
+<p>A PCIe requester can issue transactions such as:</p>
+<div class="expressive-code"><figure class="frame"><figcaption class="header"></figcaption><pre data-language="text"><code><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">Memory Read  address=X length=N</span></div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">Memory Write address=Y payload=...</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="Memory Read  address=X length=NMemory Write address=Y payload=..."><div></div></button></div></figure></div>
+<p>Root ports and switches route those transactions through the PCIe topology. The destination may be system RAM, a device register window, or a peer device’s memory aperture.</p>
+<p>A simplified machine-wide map might look like this:</p>
+<figure class="frame diagram">
+  <span class="frame-title">fig. 2 · one addressed fabric, many windows</span>
+  <div class="diagram-body">
+    <svg viewBox="0 0 720 330" role="img" aria-label="Diagram: the PCIe and host physical address space drawn as one vertical map. From the top: system RAM, holes and firmware regions, ConnectX BARs, GPU BAR0 for control MMIO, GPU BAR1 as the framebuffer aperture, and other devices. On the left, a PCIe requester such as the RNIC issues Memory Read and Memory Write transactions; switches and root ports route each transaction to whichever window its address falls in.">
+      <defs>
+        <marker id="p1f2a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <path d="M 0 0 L 10 5 L 0 10 z" fill="var(--muted)"/>
+        </marker>
+        <marker id="p1f2b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <path d="M 0 0 L 10 5 L 0 10 z" fill="var(--ldr)"/>
+        </marker>
+      </defs>
+      <g font-family="var(--font-mono)" font-size="11">
+        <text x="400" y="30" fill="var(--muted)">PCIe / host physical address space</text>
+        <rect x="400" y="42" width="290" height="44" fill="var(--sec)" opacity="0.12"/>
+        <rect x="400" y="42" width="290" height="44" fill="none" stroke="var(--sec)" stroke-width="1.4"/>
+        <text x="545" y="68" text-anchor="middle" fill="var(--sec)">system RAM</text>
+        <rect x="400" y="86" width="290" height="30" fill="none" stroke="var(--muted)" stroke-width="1" stroke-dasharray="4 3"/>
+        <text x="545" y="105" text-anchor="middle" fill="var(--muted)">holes / firmware regions</text>
+        <rect x="400" y="116" width="290" height="36" fill="var(--seg)" opacity="0.14"/>
+        <rect x="400" y="116" width="290" height="36" fill="none" stroke="var(--seg)" stroke-width="1.4"/>
+        <text x="545" y="138" text-anchor="middle" fill="var(--seg)">ConnectX BARs</text>
+        <rect x="400" y="152" width="290" height="36" fill="var(--ldr)" opacity="0.10"/>
+        <rect x="400" y="152" width="290" height="36" fill="none" stroke="var(--ldr)" stroke-width="1.4"/>
+        <text x="545" y="174" text-anchor="middle" fill="var(--ldr)">GPU BAR0 · control MMIO</text>
+        <rect x="400" y="188" width="290" height="58" fill="var(--ldr)" opacity="0.18"/>
+        <rect x="400" y="188" width="290" height="58" fill="none" stroke="var(--ldr)" stroke-width="1.8"/>
+        <text x="545" y="212" text-anchor="middle" fill="var(--ldr)">GPU BAR1 · framebuffer aperture</text>
+        <text x="545" y="228" text-anchor="middle" font-size="10" fill="var(--muted)">a window, not a copy of VRAM</text>
+        <rect x="400" y="246" width="290" height="30" fill="none" stroke="var(--muted)" stroke-width="1"/>
+        <text x="545" y="265" text-anchor="middle" fill="var(--muted)">other devices</text>
+        <text x="392" y="52" text-anchor="end" font-size="10" fill="var(--muted)">0x0000_0000_0000</text>
+        <rect x="30" y="86" width="180" height="40" fill="var(--seg)" opacity="0.14"/>
+        <rect x="30" y="86" width="180" height="40" fill="none" stroke="var(--seg)" stroke-width="1.5"/>
+        <text x="120" y="110" text-anchor="middle" fill="var(--seg)">PCIe requester · RNIC</text>
+        <rect x="30" y="176" width="180" height="52" fill="none" stroke="var(--muted)" stroke-width="1.2"/>
+        <text x="120" y="197" text-anchor="middle" fill="var(--text)">root ports / switches</text>
+        <text x="120" y="213" text-anchor="middle" font-size="10" fill="var(--muted)">route by address</text>
+      </g>
+      <g stroke="var(--muted)" stroke-width="1.4" fill="none" marker-end="url(#p1f2a)">
+        <path d="M 120 126 L 120 172"/>
+        <path d="M 210 190 L 396 64"/>
+      </g>
+      <g stroke="var(--ldr)" stroke-width="1.6" fill="none" marker-end="url(#p1f2b)">
+        <path d="M 210 212 L 396 216"/>
+      </g>
+      <g font-family="var(--font-display)" font-size="10" fill="var(--muted)">
+        <text x="128" y="147">Memory Write addr=Y</text>
+        <text x="128" y="160">Memory Read  addr=X</text>
+        <text x="238" y="120">to system RAM</text>
+        <text x="238" y="240" fill="var(--ldr)">to a peer device window</text>
+      </g>
+      <text x="360" y="312" text-anchor="middle" font-family="var(--font-display)" font-size="11" fill="var(--accent)">a transaction's destination is whatever owns its address: RAM, a register window, a peer.</text>
+    </svg>
+    <p class="legend">
+      <span><span class="k" style="background:var(--sec)"></span>system RAM</span>
+      <span><span class="k" style="background:var(--seg)"></span>RNIC / ConnectX</span>
+      <span><span class="k" style="background:var(--ldr)"></span>GPU windows</span>
+    </p>
+  </div>
+</figure>
+<p>The addresses differ by machine, but the routing depends on address windows assigned to devices. PCI configuration space and Base Address Registers describe those windows.</p>
+<hr>
+<h2 id="4-a-pci-bar-is-a-request-for-an-address-window">4. A PCI BAR is a request for an address window</h2>
+<p>Every PCIe function exposes configuration space. Among the standard fields are up to six Base Address Registers: BAR0 through BAR5.</p>
+<p>A BAR describes an address window the device needs. The register stores the window’s configuration, rather than the data accessed through it.</p>
+<p>At enumeration, firmware or the operating system performs a sizing exchange with the device, reserves an appropriately sized region in the host/PCI address map, and writes the chosen base address into the BAR. Linux then records that region as a PCI resource. Drivers can claim and map it.</p>
+<div class="expressive-code"><figure class="frame"><figcaption class="header"></figcaption><pre data-language="text"><code><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">PCI configuration space                  PCIe address space</span></div></div><div class="ec-line"><div class="code">
+</div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">BAR0 = 0xC000_0000  -------------------&gt;  [device window 0]</span></div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">BAR1 = 0x8000_0000_0000  -------------&gt;  [device window 1]</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="PCI configuration space                  PCIe address spaceBAR0 = 0xC000_0000  ------------------->  [device window 0]BAR1 = 0x8000_0000_0000  ------------->  [device window 1]"><div></div></button></div></figure></div>
+<p>BAR regions have a useful hardware constraint: their sizes are powers of two and their bases are naturally aligned to those sizes. That is why a GPU with 80 GiB of framebuffer can expose a 128 GiB BAR1 aperture. The BAR is an address-decoding window, not a byte-for-byte statement of installed VRAM. The next power-of-two aperture can contain unused address space or device-defined regions that do not correspond to usable framebuffer.</p>
+<p>A 64-bit BAR consumes two adjacent 32-bit BAR slots because the base address itself needs 64 bits.</p>
+<h3 id="bar0-and-bar1-on-an-nvidia-gpu">BAR0 and BAR1 on an NVIDIA GPU</h3>
+<p>The names are conventions tied to the device implementation, not universal PCI meanings. On NVIDIA data-center GPUs, the useful mental model is:</p>
+<div class="expressive-code"><figure class="frame"><figcaption class="header"></figcaption><pre data-language="text"><code><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">BAR0   control and register MMIO</span></div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">BAR1   aperture through which framebuffer memory can be reached</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="BAR0   control and register MMIOBAR1   aperture through which framebuffer memory can be reached"><div></div></button></div></figure></div>
+<p>BAR0 lets software interact with the device’s control machinery. BAR1 makes selected GPU framebuffer pages visible in the PCIe address space so a CPU or peer device can access them. NVIDIA’s NVML documentation describes BAR1 as the mapping used for direct CPU or third-party-device access to framebuffer memory.</p>
+<p>BAR1 is an address window through which the GPU exposes framebuffer mappings. It does not hold a second copy of VRAM.</p>
+<figure class="frame diagram">
+  <span class="frame-title">fig. 3 · BAR1 is an aperture, not a second copy of VRAM</span>
+  <div class="diagram-body">
+    <svg viewBox="0 0 720 300" role="img" aria-label="Diagram: on the left, GPU framebuffer pages A, B, and C inside VRAM. On the right, the PCIe-visible BAR1 aperture with numbered slots. The NVIDIA driver maps page A to slot 17, page B to slot 18, and page C to slot 42. Unmapped slots remain empty. A PCIe write that lands in a BAR1 slot is steered by the GPU's aperture translation to the underlying framebuffer page.">
+      <defs>
+        <marker id="p1f3a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <path d="M 0 0 L 10 5 L 0 10 z" fill="var(--ldr)"/>
+        </marker>
+      </defs>
+      <g font-family="var(--font-mono)" font-size="11">
+        <rect x="40" y="46" width="220" height="216" fill="var(--ldr)" opacity="0.07"/>
+        <rect x="40" y="46" width="220" height="216" fill="none" stroke="var(--ldr)" stroke-width="1.5"/>
+        <text x="54" y="66" fill="var(--ldr)">GPU framebuffer · VRAM</text>
+        <rect x="60" y="82" width="180" height="32" fill="var(--ldr)" opacity="0.18"/>
+        <rect x="60" y="82" width="180" height="32" fill="none" stroke="var(--ldr)" stroke-width="1.2"/>
+        <text x="150" y="102" text-anchor="middle" fill="var(--text)">GPU page A</text>
+        <rect x="60" y="124" width="180" height="32" fill="var(--ldr)" opacity="0.18"/>
+        <rect x="60" y="124" width="180" height="32" fill="none" stroke="var(--ldr)" stroke-width="1.2"/>
+        <text x="150" y="144" text-anchor="middle" fill="var(--text)">GPU page B</text>
+        <rect x="60" y="166" width="180" height="32" fill="var(--ldr)" opacity="0.18"/>
+        <rect x="60" y="166" width="180" height="32" fill="none" stroke="var(--ldr)" stroke-width="1.2"/>
+        <text x="150" y="186" text-anchor="middle" fill="var(--text)">GPU page C</text>
+        <text x="150" y="238" text-anchor="middle" font-size="10" fill="var(--muted)">…the rest of VRAM,</text>
+        <text x="150" y="252" text-anchor="middle" font-size="10" fill="var(--muted)">not necessarily mapped</text>
+        <rect x="470" y="46" width="210" height="216" fill="none" stroke="var(--seg)" stroke-width="1.5"/>
+        <text x="484" y="66" fill="var(--seg)">BAR1 aperture · PCIe-visible</text>
+        <rect x="490" y="82" width="170" height="28" fill="var(--seg)" opacity="0.14"/>
+        <rect x="490" y="82" width="170" height="28" fill="none" stroke="var(--seg)" stroke-width="1.2"/>
+        <text x="575" y="100" text-anchor="middle" fill="var(--text)">slot 17</text>
+        <rect x="490" y="118" width="170" height="28" fill="var(--seg)" opacity="0.14"/>
+        <rect x="490" y="118" width="170" height="28" fill="none" stroke="var(--seg)" stroke-width="1.2"/>
+        <text x="575" y="136" text-anchor="middle" fill="var(--text)">slot 18</text>
+        <rect x="490" y="154" width="170" height="28" fill="none" stroke="var(--muted)" stroke-width="1" stroke-dasharray="4 3"/>
+        <text x="575" y="172" text-anchor="middle" fill="var(--muted)">…</text>
+        <rect x="490" y="190" width="170" height="28" fill="var(--seg)" opacity="0.14"/>
+        <rect x="490" y="190" width="170" height="28" fill="none" stroke="var(--seg)" stroke-width="1.2"/>
+        <text x="575" y="208" text-anchor="middle" fill="var(--text)">slot 42</text>
+        <text x="575" y="248" text-anchor="middle" font-size="10" fill="var(--muted)">nvidia-smi -q: total / used / free</text>
+      </g>
+      <g stroke="var(--ldr)" stroke-width="1.4" fill="none" marker-end="url(#p1f3a)">
+        <path d="M 240 98 L 486 96"/>
+        <path d="M 240 140 L 486 132"/>
+        <path d="M 240 182 L 486 204"/>
+      </g>
+      <text x="363" y="80" text-anchor="middle" font-family="var(--font-display)" font-size="10" fill="var(--muted)">driver-managed mappings</text>
+      <text x="360" y="288" text-anchor="middle" font-family="var(--font-display)" font-size="11" fill="var(--accent)">selected framebuffer pages become PCIe-reachable through the window. nothing is copied.</text>
+    </svg>
+    <p class="legend">
+      <span><span class="k" style="background:var(--ldr)"></span>GPU framebuffer pages</span>
+      <span><span class="k" style="background:var(--seg)"></span>PCIe-visible aperture slots</span>
+    </p>
+  </div>
+</figure>
+<p>On a large-BAR system the aperture may be big enough to cover all framebuffer memory at once. On smaller-BAR systems the driver manages a limited window and consumes BAR1 space as peer mappings are created. <code>nvidia-smi -q</code> reports total, used, and free BAR1 space; NVIDIA’s GPUDirect documentation notes that mappings are managed in fixed-size chunks and that some space is reserved internally.</p>
+<h3 id="resizable-bar">Resizable BAR</h3>
+<p>Classic BAR sizes are selected from capabilities exposed by the device. PCIe Resizable BAR lets software choose among multiple supported aperture sizes. Platform firmware still has to reserve enough address space—hence the familiar “Above 4G Decoding” and Resizable BAR firmware settings on systems with large GPU apertures.</p>
+<p>None of this yet tells the RNIC which CUDA allocation it may access. BAR1 establishes that GPU memory <em>can</em> be represented in PCIe space. Registration establishes the exact pages, permissions, lifetime, and RNIC translation.</p>
+<hr>
+<h2 id="5-there-is-no-single-physical-address">5. There is no single “physical address”</h2>
+<p>Most confusion in GPUDirect discussions comes from using the word “address” without naming the address space.</p>
+<p>For this path, hold at least five different kinds of address:</p>
+<div class="expressive-code"><figure class="frame"><figcaption class="header"></figcaption><pre data-language="text"><code><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">1. CPU process virtual address</span></div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">2. CUDA / GPU virtual address</span></div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">3. CPU physical page number or host physical address</span></div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">4. DMA address visible to a particular device</span></div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">5. MR IOVA: the address the RNIC exposes through the memory key</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="1. CPU process virtual address2. CUDA / GPU virtual address3. CPU physical page number or host physical address4. DMA address visible to a particular device5. MR IOVA: the address the RNIC exposes through the memory key"><div></div></button></div></figure></div>
+<p>These addresses can have the same numeric value even though they belong to different address spaces.</p>
+<h3 id="cpu-process-virtual-address">CPU process virtual address</h3>
+<p>A normal pointer such as <code>0x7f23...</code> is interpreted through a process’s CPU page tables:</p>
+<div class="expressive-code"><figure class="frame"><figcaption class="header"></figcaption><pre data-language="text"><code><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">CPU virtual address</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">        </span></span><span style="--0:#ebdbb2;--1:#3c3836">|</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">        </span></span><span style="--0:#ebdbb2;--1:#3c3836">| CPU page-table walk</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">        </span></span><span style="--0:#ebdbb2;--1:#3c3836">v</span></div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">host physical page</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="CPU virtual address        |        | CPU page-table walk        vhost physical page"><div></div></button></div></figure></div>
+<p>Linux represents ordinary RAM pages with <code>struct page</code> objects and page frame numbers, or PFNs.</p>
+<h3 id="cuda-virtual-address">CUDA virtual address</h3>
+<p>A pointer returned by CUDA belongs to a CUDA-managed virtual-address space. For device memory, the CPU cannot simply walk its own page tables to discover ordinary RAM underneath it. The NVIDIA driver and GPU page tables own the mapping from the CUDA virtual range to framebuffer pages.</p>
+<div class="expressive-code"><figure class="frame"><figcaption class="header"></figcaption><pre data-language="text"><code><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">CUDA virtual address</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">        </span></span><span style="--0:#ebdbb2;--1:#3c3836">|</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">        </span></span><span style="--0:#ebdbb2;--1:#3c3836">| GPU/NVIDIA translation state</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">        </span></span><span style="--0:#ebdbb2;--1:#3c3836">v</span></div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">GPU framebuffer pages</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="CUDA virtual address        |        | GPU/NVIDIA translation state        vGPU framebuffer pages"><div></div></button></div></figure></div>
+<p>Unified Virtual Addressing makes CPU and GPU pointers share a single-looking process address space, but it does not erase the different backing stores or page-table owners.</p>
+<h3 id="dma-address">DMA address</h3>
+<p>Linux’s DMA API gives a device an address it can use for DMA. With the <strong>I/O Memory Management Unit (IOMMU)</strong> disabled or in passthrough, that value may closely resemble a host physical or peer PCIe address. With an IOMMU enabled, it may be an I/O virtual address translated again before the PCIe transaction reaches its target.</p>
+<div class="expressive-code"><figure class="frame"><figcaption class="header"></figcaption><pre data-language="text"><code><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">RNIC DMA address</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">        </span></span><span style="--0:#ebdbb2;--1:#3c3836">|</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">        </span></span><span style="--0:#ebdbb2;--1:#3c3836">| optional IOMMU translation</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">        </span></span><span style="--0:#ebdbb2;--1:#3c3836">v</span></div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">host RAM or peer PCIe address</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="RNIC DMA address        |        | optional IOMMU translation        vhost RAM or peer PCIe address"><div></div></button></div></figure></div>
+<p>This is why “the RDMA driver copies the GPU physical page numbers into the NIC” is too loose. The RNIC needs <strong>DMA addresses valid from that RNIC’s point of view</strong>. NVIDIA added <code>nvidia_p2p_dma_map_pages()</code> precisely because a peer resource’s CPU-visible physical address and a particular I/O device’s usable DMA address need not be identical.</p>
+<h3 id="mr-iova">MR IOVA</h3>
+<p>The memory region has its own externally visible address range. <code>ibv_reg_mr_iova2()</code> lets the caller specify the base IOVA that the RNIC should associate with the region.</p>
+<div class="expressive-code"><figure class="frame"><figcaption class="header"></figcaption><pre data-language="c"><code><div class="ec-line"><div class="code"><span style="--0:#EBDBB2;--1:#3C3836">mr </span><span style="--0:#8EC07C;--1:#396A4C">=</span><span style="--0:#EBDBB2;--1:#3C3836"> </span><span style="--0:#FABD2F;--1:#84560F">ibv_reg_mr_iova2</span><span style="--0:#AB9C88;--1:#695E54">(</span><span style="--0:#EBDBB2;--1:#3C3836">pd</span><span style="--0:#AB9C88;--1:#695E54">,</span><span style="--0:#EBDBB2;--1:#3C3836"> addr</span><span style="--0:#AB9C88;--1:#695E54">,</span><span style="--0:#EBDBB2;--1:#3C3836"> length</span><span style="--0:#AB9C88;--1:#695E54">,</span><span style="--0:#EBDBB2;--1:#3C3836"> iova</span><span style="--0:#AB9C88;--1:#695E54">,</span><span style="--0:#EBDBB2;--1:#3C3836"> access</span><span style="--0:#AB9C88;--1:#695E54">);</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="mr = ibv_reg_mr_iova2(pd, addr, length, iova, access);"><div></div></button></div></figure></div>
+<p><code>addr</code> identifies the userspace range whose backing memory must be registered. <code>iova</code> identifies the virtual base the RNIC will expose through the MR. NCCL commonly uses the same numeric value for both, but the API keeps them conceptually separate.</p>
+<p>That distinction lets an application register one userspace range while presenting a chosen virtual base to the device.</p>
+<hr>
+<h2 id="6-what-memory-registration-actually-builds">6. What memory registration actually builds</h2>
+<p>Registration creates both access permissions and a translation object inside the RDMA stack and RNIC. Pinning the backing pages is one part of that work.</p>
+<p>Conceptually:</p>
+<div class="expressive-code"><figure class="frame"><figcaption class="header"></figcaption><pre data-language="text"><code><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">Memory Region</span></div></div><div class="ec-line"><div class="code">
+</div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">  </span></span><span style="--0:#ebdbb2;--1:#3c3836">owner:        protection domain PD</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">  </span></span><span style="--0:#ebdbb2;--1:#3c3836">virtual base: IOVA</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">  </span></span><span style="--0:#ebdbb2;--1:#3c3836">length:       N bytes</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">  </span></span><span style="--0:#ebdbb2;--1:#3c3836">permissions:  local write, remote read, remote write, ...</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">  </span></span><span style="--0:#ebdbb2;--1:#3c3836">translations:</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">      </span></span><span style="--0:#ebdbb2;--1:#3c3836">IOVA page 0 -&gt; DMA address A</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">      </span></span><span style="--0:#ebdbb2;--1:#3c3836">IOVA page 1 -&gt; DMA address B</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">      </span></span><span style="--0:#ebdbb2;--1:#3c3836">IOVA page 2 -&gt; DMA address C</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">  </span></span><span style="--0:#ebdbb2;--1:#3c3836">keys:</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">      </span></span><span style="--0:#ebdbb2;--1:#3c3836">lkey</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">      </span></span><span style="--0:#ebdbb2;--1:#3c3836">rkey</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="Memory Region  owner:        protection domain PD  virtual base: IOVA  length:       N bytes  permissions:  local write, remote read, remote write, ...  translations:      IOVA page 0 -> DMA address A      IOVA page 1 -> DMA address B      IOVA page 2 -> DMA address C  keys:      lkey      rkey"><div></div></button></div></figure></div>
+<h3 id="protection-domain">Protection domain</h3>
+<p>A protection domain, or PD, groups RDMA objects that are allowed to interact. Queue pairs and memory regions must belong to compatible protection domains. It is a software and hardware isolation boundary, not a Linux process namespace.</p>
+<h3 id="lkey"><code>lkey</code></h3>
+<p>A local scatter/gather entry includes an address, length, and <code>lkey</code>. The RNIC uses the <code>lkey</code> to verify that the local work request is allowed to read or write that range.</p>
+<h3 id="rkey"><code>rkey</code></h3>
+<p>A remote operation carries an <code>rkey</code>. The destination RNIC uses it to find the memory region, verify remote permissions and bounds, and reach the translation state.</p>
+<p>An <code>rkey</code> is therefore a capability. Knowing an address without the matching key is insufficient.</p>
+<h3 id="mkey-mtt-and-pas">MKey, MTT, and PAS</h3>
+<p>On mlx5 hardware, the kernel driver creates a <strong>memory key</strong>, or MKey. The MKey carries the access policy and points to address-translation information. Different generations and code paths use terms such as MTT—Memory Translation Table—and PAS arrays—physical-address lists—for the page translations loaded into that object.</p>
+<p>A useful approximation is:</p>
+<div class="expressive-code"><figure class="frame"><figcaption class="header"></figcaption><pre data-language="text"><code><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">MKey = permissions + bounds + page geometry + pointer to translation entries</span></div></div><div class="ec-line"><div class="code">
+</div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">MTT/PAS entries:</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">    </span></span><span style="--0:#ebdbb2;--1:#3c3836">virtual page index 0 -&gt; DMA page address 0</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">    </span></span><span style="--0:#ebdbb2;--1:#3c3836">virtual page index 1 -&gt; DMA page address 1</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">    </span></span><span style="--0:#ebdbb2;--1:#3c3836">virtual page index 2 -&gt; DMA page address 2</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="MKey = permissions + bounds + page geometry + pointer to translation entriesMTT/PAS entries:    virtual page index 0 -> DMA page address 0    virtual page index 1 -> DMA page address 1    virtual page index 2 -> DMA page address 2"><div></div></button></div></figure></div>
+<p>The mlx5 Linux driver may create the MKey directly or use UMR—User-mode Memory Registration machinery—to load or update its translation. The implementation is more sophisticated than a flat array: it can select larger page sizes, cache MKeys, and update translations in hardware. But “the RNIC gets a protected page table for this MR” is the right first model.</p>
+<p>The RNIC does <strong>not</strong> consult the CPU page table on every packet. Registration resolves and installs the alternate translation path ahead of time.</p>
+<figure class="frame diagram">
+  <span class="frame-title">fig. 4 · two translation paths to the same physical page</span>
+  <div class="diagram-body">
+    <svg viewBox="0 0 720 320" role="img" aria-label="Diagram: two parallel translation paths end at one physical page. On the left, the CPU path: a process virtual address walks the CPU page table, owned by the Linux MM. On the right, the RNIC path: an MR IOVA plus a key goes through MKey lookup with permissions and bounds, then MTT or PAS translation entries, producing a DMA address for the same page. Registration built the right path in advance; the RNIC never consults the CPU page table per packet.">
+      <defs>
+        <marker id="p1f4a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <path d="M 0 0 L 10 5 L 0 10 z" fill="var(--krn)"/>
+        </marker>
+        <marker id="p1f4b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <path d="M 0 0 L 10 5 L 0 10 z" fill="var(--seg)"/>
+        </marker>
+      </defs>
+      <g font-family="var(--font-mono)" font-size="11">
+        <text x="170" y="34" text-anchor="middle" fill="var(--muted)">CPU access</text>
+        <text x="550" y="34" text-anchor="middle" fill="var(--muted)">RNIC access</text>
+        <rect x="70" y="48" width="200" height="34" fill="none" stroke="var(--muted)" stroke-width="1.2"/>
+        <text x="170" y="69" text-anchor="middle" fill="var(--text)">process VA</text>
+        <rect x="70" y="118" width="200" height="42" fill="var(--krn)" opacity="0.14"/>
+        <rect x="70" y="118" width="200" height="42" fill="none" stroke="var(--krn)" stroke-width="1.5"/>
+        <text x="170" y="136" text-anchor="middle" fill="var(--krn)">CPU page table</text>
+        <text x="170" y="152" text-anchor="middle" font-size="10" fill="var(--muted)">owned by Linux MM</text>
+        <rect x="450" y="48" width="200" height="34" fill="none" stroke="var(--muted)" stroke-width="1.2"/>
+        <text x="550" y="69" text-anchor="middle" fill="var(--text)">MR IOVA + key</text>
+        <rect x="450" y="118" width="200" height="42" fill="var(--seg)" opacity="0.14"/>
+        <rect x="450" y="118" width="200" height="42" fill="none" stroke="var(--seg)" stroke-width="1.5"/>
+        <text x="550" y="136" text-anchor="middle" fill="var(--seg)">MKey lookup</text>
+        <text x="550" y="152" text-anchor="middle" font-size="10" fill="var(--muted)">permissions + bounds</text>
+        <rect x="450" y="180" width="200" height="42" fill="var(--seg)" opacity="0.14"/>
+        <rect x="450" y="180" width="200" height="42" fill="none" stroke="var(--seg)" stroke-width="1.5"/>
+        <text x="550" y="198" text-anchor="middle" fill="var(--seg)">MTT / PAS entries</text>
+        <text x="550" y="214" text-anchor="middle" font-size="10" fill="var(--muted)">installed at registration</text>
+        <rect x="260" y="252" width="200" height="40" fill="var(--accent)" opacity="0.14"/>
+        <rect x="260" y="252" width="200" height="40" fill="none" stroke="var(--accent)" stroke-width="1.8"/>
+        <text x="360" y="276" text-anchor="middle" fill="var(--accent)">physical page</text>
+      </g>
+      <g stroke="var(--krn)" stroke-width="1.4" fill="none" marker-end="url(#p1f4a)">
+        <path d="M 170 82 L 170 114"/>
+        <path d="M 170 160 C 170 220, 220 258, 256 266"/>
+      </g>
+      <g stroke="var(--seg)" stroke-width="1.4" fill="none" marker-end="url(#p1f4b)">
+        <path d="M 550 82 L 550 114"/>
+        <path d="M 550 160 L 550 176"/>
+        <path d="M 550 222 C 550 260, 510 270, 464 274"/>
+      </g>
+      <text x="502" y="252" font-family="var(--font-display)" font-size="10" fill="var(--muted)" text-anchor="end">DMA address</text>
+      <text x="360" y="312" text-anchor="middle" font-family="var(--font-display)" font-size="11" fill="var(--accent)">two translations agree on one page. only one updates when Linux changes its mind.</text>
+    </svg>
+    <p class="legend">
+      <span><span class="k" style="background:var(--krn)"></span>CPU / Linux MM translation</span>
+      <span><span class="k" style="background:var(--seg)"></span>RNIC translation state</span>
+      <span><span class="k" style="background:var(--accent)"></span>the one physical page</span>
+    </p>
+  </div>
+</figure>
+<p>If Linux moved a backing page while the RNIC retained the old translation, the next packet would DMA into the wrong location. Registration therefore has to keep that mapping valid for as long as the device can use it.</p>
+<hr>
+<h2 id="7-registering-ordinary-cpu-memory">7. Registering ordinary CPU memory</h2>
+<p>Now walk the ordinary host-memory path used by a classic mlx5 userspace MR.</p>
+<p>NCCL eventually reaches its InfiniBand network plugin, which calls either <code>ibv_reg_mr()</code> or <code>ibv_reg_mr_iova2()</code>. The latter is used in the NCCL 2.17 generation when relaxed ordering is enabled.</p>
+<div class="expressive-code"><figure class="frame"><figcaption class="header"></figcaption><pre data-language="text"><code><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">NCCL</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">  </span></span><span style="--0:#ebdbb2;--1:#3c3836">-&gt; libibverbs</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">    </span></span><span style="--0:#ebdbb2;--1:#3c3836">-&gt; mlx5 userspace provider</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">      </span></span><span style="--0:#ebdbb2;--1:#3c3836">-&gt; uverbs ioctl</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">        </span></span><span style="--0:#ebdbb2;--1:#3c3836">-&gt; mlx5_ib kernel driver</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="NCCL  -> libibverbs    -> mlx5 userspace provider      -> uverbs ioctl        -> mlx5_ib kernel driver"><div></div></button></div></figure></div>
+<p>Inside the kernel, <code>mlx5_ib_reg_user_mr()</code> asks RDMA core to obtain an <code>ib_umem</code> for the range:</p>
+<div class="expressive-code"><figure class="frame"><figcaption class="header"></figcaption><pre data-language="text"><code><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">mlx5_ib_reg_user_mr()</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">    </span></span><span style="--0:#ebdbb2;--1:#3c3836">|</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">    </span></span><span style="--0:#ebdbb2;--1:#3c3836">v</span></div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">ib_umem_get()</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="mlx5_ib_reg_user_mr()    |    vib_umem_get()"><div></div></button></div></figure></div>
+<p><code>ib_umem_get()</code> performs four important jobs.</p>
+<h3 id="71-account-the-pin">7.1 Account the pin</h3>
+<p>Linux checks the process’s locked-memory allowance, represented by <code>RLIMIT_MEMLOCK</code> unless the process has the relevant capability. This is one reason <code>ibv_reg_mr()</code> can return <code>ENOMEM</code> even when the machine has plenty of free RAM: the word describes a resource-accounting failure, not necessarily exhausted DRAM.</p>
+<h3 id="72-pin-the-pages">7.2 Pin the pages</h3>
+<p>RDMA core calls <code>pin_user_pages_fast()</code> with <code>FOLL_LONGTERM</code>, and with <code>FOLL_WRITE</code> when the device may write the region.</p>
+<div class="expressive-code"><figure class="frame"><figcaption class="header"></figcaption><pre data-language="text"><code><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">userspace VA range</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">      </span></span><span style="--0:#ebdbb2;--1:#3c3836">|</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">      </span></span><span style="--0:#ebdbb2;--1:#3c3836">| pin_user_pages_fast(FOLL_LONGTERM)</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">      </span></span><span style="--0:#ebdbb2;--1:#3c3836">v</span></div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">array of struct page pointers</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="userspace VA range      |      | pin_user_pages_fast(FOLL_LONGTERM)      varray of struct page pointers"><div></div></button></div></figure></div>
+<p>Pinning stabilizes the backing pages so they cannot be reclaimed, migrated, or replaced in ways that would invalidate the device mapping for the lifetime of the MR.</p>
+<p>It does <strong>not</strong> make the pages physically contiguous. A 16 MiB virtual range can be backed by thousands of scattered 4 KiB pages.</p>
+<h3 id="73-build-a-scattergather-representation">7.3 Build a scatter/gather representation</h3>
+<p>RDMA core merges adjacent pages where possible into a scatter/gather table:</p>
+<div class="expressive-code"><figure class="frame"><figcaption class="header"></figcaption><pre data-language="text"><code><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">virtual range</span></div></div><div class="ec-line"><div class="code">
+</div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">page 0 -&gt; PFN 91</span></div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">page 1 -&gt; PFN 92    } one contiguous SG segment</span></div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">page 2 -&gt; PFN 501</span></div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">page 3 -&gt; PFN 900</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="virtual rangepage 0 -> PFN 91page 1 -> PFN 92    } one contiguous SG segmentpage 2 -> PFN 501page 3 -> PFN 900"><div></div></button></div></figure></div>
+<h3 id="74-dma-map-it-for-the-rnic">7.4 DMA-map it for the RNIC</h3>
+<p>The table is passed through the Linux DMA API for the RNIC. That step produces the DMA addresses valid for the ConnectX device, including any IOMMU mapping.</p>
+<div class="expressive-code"><figure class="frame"><figcaption class="header"></figcaption><pre data-language="text"><code><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">struct page / host PFN</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">        </span></span><span style="--0:#ebdbb2;--1:#3c3836">|</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">        </span></span><span style="--0:#ebdbb2;--1:#3c3836">| dma_map_sgtable(RNIC)</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">        </span></span><span style="--0:#ebdbb2;--1:#3c3836">v</span></div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">RNIC-visible DMA address</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="struct page / host PFN        |        | dma_map_sgtable(RNIC)        vRNIC-visible DMA address"><div></div></button></div></figure></div>
+<p>The mlx5 driver then creates an MKey and loads those DMA addresses into its translation state.</p>
+<p>The whole path is:</p>
+<figure class="frame diagram">
+  <span class="frame-title">fig. 5 · what a host-memory registration actually builds</span>
+  <div class="diagram-body">
+    <svg viewBox="0 0 720 330" role="img" aria-label="Diagram: the ordinary host-memory registration pipeline as six stages. A CPU virtual address is accounted against the locked-memory limit, then pinned long-term into Linux pages via pin_user_pages_fast with FOLL_LONGTERM, merged into a scatter-gather table, DMA-mapped to produce RNIC-visible DMA addresses, loaded into an MKey with MTT or PAS translation entries, and finally exposed as an lkey and rkey.">
+      <defs>
+        <marker id="p1f5a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <path d="M 0 0 L 10 5 L 0 10 z" fill="var(--muted)"/>
+        </marker>
+      </defs>
+      <g font-family="var(--font-mono)" font-size="11">
+        <rect x="30" y="40" width="190" height="40" fill="none" stroke="var(--muted)" stroke-width="1.2"/>
+        <text x="125" y="64" text-anchor="middle" fill="var(--text)">CPU virtual address</text>
+        <rect x="265" y="40" width="190" height="40" fill="var(--krn)" opacity="0.14"/>
+        <rect x="265" y="40" width="190" height="40" fill="none" stroke="var(--krn)" stroke-width="1.5"/>
+        <text x="360" y="64" text-anchor="middle" fill="var(--krn)">pinned Linux pages</text>
+        <rect x="500" y="40" width="190" height="40" fill="var(--krn)" opacity="0.14"/>
+        <rect x="500" y="40" width="190" height="40" fill="none" stroke="var(--krn)" stroke-width="1.5"/>
+        <text x="595" y="64" text-anchor="middle" fill="var(--krn)">scatter/gather table</text>
+        <rect x="500" y="170" width="190" height="40" fill="var(--seg)" opacity="0.14"/>
+        <rect x="500" y="170" width="190" height="40" fill="none" stroke="var(--seg)" stroke-width="1.5"/>
+        <text x="595" y="194" text-anchor="middle" fill="var(--seg)">RNIC DMA addresses</text>
+        <rect x="265" y="170" width="190" height="40" fill="var(--seg)" opacity="0.14"/>
+        <rect x="265" y="170" width="190" height="40" fill="none" stroke="var(--seg)" stroke-width="1.5"/>
+        <text x="360" y="188" text-anchor="middle" fill="var(--seg)">MKey + MTT/PAS</text>
+        <text x="360" y="203" text-anchor="middle" font-size="10" fill="var(--muted)">translations loaded</text>
+        <rect x="30" y="170" width="190" height="40" fill="var(--accent)" opacity="0.14"/>
+        <rect x="30" y="170" width="190" height="40" fill="none" stroke="var(--accent)" stroke-width="1.8"/>
+        <text x="125" y="194" text-anchor="middle" fill="var(--accent)">lkey / rkey</text>
+      </g>
+      <g stroke="var(--muted)" stroke-width="1.4" fill="none" marker-end="url(#p1f5a)">
+        <path d="M 220 60 L 261 60"/>
+        <path d="M 455 60 L 496 60"/>
+        <path d="M 595 80 L 595 166"/>
+        <path d="M 496 190 L 459 190"/>
+        <path d="M 261 190 L 224 190"/>
+      </g>
+      <g font-family="var(--font-display)" font-size="10" fill="var(--muted)">
+        <text x="240 " y="34" text-anchor="middle">1. account RLIMIT_MEMLOCK</text>
+        <text x="240" y="96" text-anchor="middle">2. pin_user_pages_fast(</text>
+        <text x="240" y="109" text-anchor="middle">FOLL_LONGTERM)</text>
+        <text x="475" y="34" text-anchor="middle">3. merge adjacent pages</text>
+        <text x="712" y="120" text-anchor="end">4. dma_map_sgtable(RNIC)</text>
+        <text x="712" y="133" text-anchor="end">IOMMU applies here</text>
+        <text x="477" y="164" text-anchor="middle">mlx5 programs the device</text>
+        <text x="242" y="164" text-anchor="middle">handed back to userspace</text>
+      </g>
+      <text x="360" y="252" text-anchor="middle" font-family="var(--font-display)" font-size="11" fill="var(--accent)">an MR is not a flag on a pointer. it is state held in the kernel and in the device.</text>
+      <g font-family="var(--font-mono)" font-size="10" fill="var(--muted)">
+        <text x="360" y="286" text-anchor="middle">NCCL -> libibverbs -> mlx5 provider -> uverbs ioctl -> mlx5_ib_reg_user_mr() -> ib_umem_get()</text>
+      </g>
+    </svg>
+    <p class="legend">
+      <span><span class="k" style="background:var(--krn)"></span>Linux MM state</span>
+      <span><span class="k" style="background:var(--seg)"></span>RNIC translation state</span>
+      <span><span class="k" style="background:var(--accent)"></span>capabilities returned to the caller</span>
+    </p>
+  </div>
+</figure>
+<hr>
+<h2 id="8-why-gpu-memory-needs-a-broker">8. Why GPU memory needs a broker</h2>
+<p>For GPU memory, the ordinary path breaks at its first assumption.</p>
+<p><code>ib_umem_get()</code> knows how to resolve CPU virtual addresses backed by Linux-managed pages. A CUDA device pointer is backed by GPU framebuffer pages managed by the NVIDIA driver and GPU MMU. Linux RDMA core cannot call the normal GUP path and obtain an array of ordinary host <code>struct page</code> objects for VRAM.</p>
+<p>The two drivers therefore need a memory-export protocol.</p>
+<p>The legacy protocol on NVIDIA/ConnectX systems was <code>nvidia-peermem</code>.</p>
+<hr>
+<h2 id="9-legacy-gpudirect-registration-with-nvidia-peermem">9. Legacy GPUDirect registration with <code>nvidia-peermem</code></h2>
+<p><code>nvidia-peermem</code> registers as an RDMA peer-memory client. When the RDMA stack receives a userspace range, the peer-memory layer asks registered clients whether one of them owns it.</p>
+<div class="expressive-code"><figure class="frame"><figcaption class="header"></figcaption><pre data-language="text"><code><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">RDMA registration request</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">        </span></span><span style="--0:#ebdbb2;--1:#3c3836">|</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">        </span></span><span style="--0:#ebdbb2;--1:#3c3836">v</span></div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">peer-memory clients</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">        </span></span><span style="--0:#ebdbb2;--1:#3c3836">|</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">        </span></span><span style="--0:#ebdbb2;--1:#3c3836">+-- nvidia-peermem: "is this an NVIDIA GPU range?"</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="RDMA registration request        |        vpeer-memory clients        |        +-- nvidia-peermem: &quot;is this an NVIDIA GPU range?&quot;"><div></div></button></div></figure></div>
+<p>For an NVIDIA CUDA allocation, the public R525 module follows a path like this:</p>
+<div class="expressive-code"><figure class="frame"><figcaption class="header"></figcaption><pre data-language="text"><code><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">CUDA virtual range</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">    </span></span><span style="--0:#ebdbb2;--1:#3c3836">|</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">    </span></span><span style="--0:#ebdbb2;--1:#3c3836">| nvidia_p2p_get_pages()</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">    </span></span><span style="--0:#ebdbb2;--1:#3c3836">v</span></div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">NVIDIA P2P page table</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">    </span></span><span style="--0:#ebdbb2;--1:#3c3836">|</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">    </span></span><span style="--0:#ebdbb2;--1:#3c3836">| nvidia_p2p_dma_map_pages(RNIC PCI device)</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">    </span></span><span style="--0:#ebdbb2;--1:#3c3836">v</span></div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">RNIC-valid peer DMA addresses</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">    </span></span><span style="--0:#ebdbb2;--1:#3c3836">|</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">    </span></span><span style="--0:#ebdbb2;--1:#3c3836">v</span></div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">scatter/gather table</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">    </span></span><span style="--0:#ebdbb2;--1:#3c3836">|</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">    </span></span><span style="--0:#ebdbb2;--1:#3c3836">v</span></div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">mlx5 MKey translations</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="CUDA virtual range    |    | nvidia_p2p_get_pages()    vNVIDIA P2P page table    |    | nvidia_p2p_dma_map_pages(RNIC PCI device)    vRNIC-valid peer DMA addresses    |    vscatter/gather table    |    vmlx5 MKey translations"><div></div></button></div></figure></div>
+<h3 id="91-claim-the-range">9.1 Claim the range</h3>
+<p><code>nvidia-peermem</code> aligns the CUDA virtual range to NVIDIA’s peer-page granularity and invokes <code>nvidia_p2p_get_pages()</code>.</p>
+<p>This call does more than “look up physical addresses.” It asks the NVIDIA driver to establish and hold a peer mapping for the GPU allocation and return a P2P page table describing it. The allocation must remain valid while a third-party device can access it.</p>
+<p>The driver also has an invalidation story: if the CUDA allocation is freed or its mapping can no longer remain valid, the peer client must be notified or use a persistent-lifetime API with an explicit teardown contract.</p>
+<h3 id="92-map-for-this-rnic">9.2 Map for this RNIC</h3>
+<p><code>nvidia_p2p_dma_map_pages()</code> takes the requesting PCI device—the ConnectX RNIC—and maps the GPU pages into addresses usable by that device.</p>
+<p>The mapping must be valid for the requesting RNIC. A different peer device may need a different DMA address for the same GPU memory.</p>
+<h3 id="93-hand-the-mappings-to-mlx5">9.3 Hand the mappings to mlx5</h3>
+<p><code>nvidia-peermem</code> converts the returned DMA addresses into a scatter/gather table. The RDMA driver can then build its MKey just as it would for any other DMA-mapped memory.</p>
+<p>At the end, the RNIC holds translations that lead to PCIe addresses in the GPU’s peer-visible aperture.</p>
+<h3 id="cpu-memory-through-the-same-probe">CPU memory through the same probe</h3>
+<p>If the address is ordinary CPU memory, the NVIDIA peer client should decline ownership and the RDMA stack should continue through the normal <code>ib_umem_get()</code> path. In the public module, the ownership callback’s contract is effectively “one means mine, zero means not mine.”</p>
+<p>That detail matters in debugging: seeing an NVIDIA peer-memory function reject an address does not automatically mean the MR failed. It may be the expected classification step before host registration.</p>
+<hr>
+<h2 id="10-dma-buf-replaces-the-private-ownership-exchange">10. DMA-BUF replaces the private ownership exchange</h2>
+<p>The newer GPU-registration path uses Linux DMA-BUF.</p>
+<p>That path is gated by the whole software stack, not by the NVIDIA branch number alone. NVIDIA documents DMA-BUF GPUDirect RDMA as requiring the open kernel-module flavor, CUDA 11.7 or newer, Linux 5.12 or newer, and compatible network-driver support. NCCL 2.17 then probes support at runtime: the network plugin must expose <code>regMrDmaBuf</code>, the CUDA driver and GPU must report DMA-BUF capability, and the selected network device must advertise <code>NCCL_PTR_DMABUF</code>. If any gate fails, installing R535 does not by itself switch the buffer to DMA-BUF registration.</p>
+<p>DMA-BUF is a kernel framework for sharing a memory object between drivers. One driver exports the object as a file descriptor. Another driver imports it, attaches its device, and asks for a DMA mapping.</p>
+<p>For GPUDirect RDMA:</p>
+<div class="expressive-code"><figure class="frame"><figcaption class="header"></figcaption><pre data-language="text"><code><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">NVIDIA driver                          mlx5 RDMA driver</span></div></div><div class="ec-line"><div class="code">
+</div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">exports GPU allocation                imports DMA-BUF fd</span></div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">as DMA-BUF fd             ---------&gt;  attaches RNIC</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">                                      </span></span><span style="--0:#ebdbb2;--1:#3c3836">maps attachment</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">                                      </span></span><span style="--0:#ebdbb2;--1:#3c3836">receives SG table</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="NVIDIA driver                          mlx5 RDMA driverexports GPU allocation                imports DMA-BUF fdas DMA-BUF fd             --------->  attaches RNIC                                      maps attachment                                      receives SG table"><div></div></button></div></figure></div>
+<p>At userspace, NCCL can obtain a DMA-BUF file descriptor for a supported CUDA allocation and call:</p>
+<div class="expressive-code"><figure class="frame"><figcaption class="header"></figcaption><pre data-language="c"><code><div class="ec-line"><div class="code"><span style="--0:#FABD2F;--1:#84560F">ibv_reg_dmabuf_mr</span><span style="--0:#AB9C88;--1:#695E54">(</span><span style="--0:#EBDBB2;--1:#3C3836">pd</span><span style="--0:#AB9C88;--1:#695E54">,</span><span style="--0:#EBDBB2;--1:#3C3836"> offset</span><span style="--0:#AB9C88;--1:#695E54">,</span><span style="--0:#EBDBB2;--1:#3C3836"> length</span><span style="--0:#AB9C88;--1:#695E54">,</span><span style="--0:#EBDBB2;--1:#3C3836"> iova</span><span style="--0:#AB9C88;--1:#695E54">,</span><span style="--0:#EBDBB2;--1:#3C3836"> fd</span><span style="--0:#AB9C88;--1:#695E54">,</span><span style="--0:#EBDBB2;--1:#3C3836"> access</span><span style="--0:#AB9C88;--1:#695E54">)</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="ibv_reg_dmabuf_mr(pd, offset, length, iova, fd, access)"><div></div></button></div></figure></div>
+<p>The kernel path is conceptually:</p>
+<div class="expressive-code"><figure class="frame"><figcaption class="header"></figcaption><pre data-language="text"><code><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">ibv_reg_dmabuf_mr()</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">    </span></span><span style="--0:#ebdbb2;--1:#3c3836">|</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">    </span></span><span style="--0:#ebdbb2;--1:#3c3836">v</span></div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">mlx5_ib_reg_user_mr_dmabuf()</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">    </span></span><span style="--0:#ebdbb2;--1:#3c3836">|</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">    </span></span><span style="--0:#ebdbb2;--1:#3c3836">v</span></div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">ib_umem_dmabuf_get()</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">    </span></span><span style="--0:#ebdbb2;--1:#3c3836">|</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">    </span></span><span style="--0:#ebdbb2;--1:#3c3836">+-- dma_buf_get(fd)</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">    </span></span><span style="--0:#ebdbb2;--1:#3c3836">+-- dma_buf_dynamic_attach(RNIC)</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">    </span></span><span style="--0:#ebdbb2;--1:#3c3836">+-- dma_buf_pin()</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">    </span></span><span style="--0:#ebdbb2;--1:#3c3836">+-- dma_buf_map_attachment()</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">    </span></span><span style="--0:#ebdbb2;--1:#3c3836">|</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">    </span></span><span style="--0:#ebdbb2;--1:#3c3836">v</span></div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">exporter-provided DMA SG table</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">    </span></span><span style="--0:#ebdbb2;--1:#3c3836">|</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">    </span></span><span style="--0:#ebdbb2;--1:#3c3836">v</span></div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">mlx5 MKey</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="ibv_reg_dmabuf_mr()    |    vmlx5_ib_reg_user_mr_dmabuf()    |    vib_umem_dmabuf_get()    |    +-- dma_buf_get(fd)    +-- dma_buf_dynamic_attach(RNIC)    +-- dma_buf_pin()    +-- dma_buf_map_attachment()    |    vexporter-provided DMA SG table    |    vmlx5 MKey"><div></div></button></div></figure></div>
+<p>The NVIDIA driver remains responsible for the GPU allocation and its peer mapping. DMA-BUF does not remove the GPU driver; it replaces the special peer-memory-client handshake with a standard exporter/importer lifetime model.</p>
+<p>The ownership and lifetime handling change as follows:</p>
+<div class="expressive-code"><figure class="frame"><figcaption class="header"></figcaption><pre data-language="text"><code><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">legacy:</span></div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">RDMA subsystem &lt;-&gt; out-of-tree/private peer-memory client &lt;-&gt; NVIDIA driver</span></div></div><div class="ec-line"><div class="code">
+</div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">DMA-BUF:</span></div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">RDMA importer &lt;-&gt; standard DMA-BUF framework &lt;-&gt; NVIDIA exporter</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="legacy:RDMA subsystem <-> out-of-tree/private peer-memory client <-> NVIDIA driverDMA-BUF:RDMA importer <-> standard DMA-BUF framework <-> NVIDIA exporter"><div></div></button></div></figure></div>
+<p>It also gives the kernel a standard place for attachment, reservation fences, invalidation, and unmapping.</p>
+<h3 id="what-dma-buf-does-not-change">What DMA-BUF does not change</h3>
+<p>DMA-BUF only applies to buffers that are exported through it. In stock NCCL 2.17, CUDA protocol buffers may take the DMA-BUF path, while host buffers continue through ordinary <code>ibv_reg_mr_iova2()</code>.</p>
+<p>Part 2 follows a failure in that ordinary host-memory path.</p>
+<hr>
+<h2 id="11-one-rdma-write-all-the-way-to-vram">11. One RDMA write, all the way to VRAM</h2>
+<p>We can now follow a remote write into a registered GPU buffer.</p>
+<p>Assume machine B has registered a GPU receive buffer and sent its address and <code>rkey</code> to machine A.</p>
+<h3 id="step-1-a-posts-a-work-request">Step 1: A posts a work request</h3>
+<p>A’s software creates a work queue entry:</p>
+<div class="expressive-code"><figure class="frame"><figcaption class="header"></figcaption><pre data-language="text"><code><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">local source:</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">    </span></span><span style="--0:#ebdbb2;--1:#3c3836">address + length + lkey</span></div></div><div class="ec-line"><div class="code">
+</div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">remote destination:</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">    </span></span><span style="--0:#ebdbb2;--1:#3c3836">address + rkey</span></div></div><div class="ec-line"><div class="code">
+</div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">operation:</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">    </span></span><span style="--0:#ebdbb2;--1:#3c3836">RDMA WRITE</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="local source:    address + length + lkeyremote destination:    address + rkeyoperation:    RDMA WRITE"><div></div></button></div></figure></div>
+<p>The <code>lkey</code> authorizes A’s RNIC to read the local source. The <code>rkey</code> will authorize B’s RNIC to write the remote destination.</p>
+<h3 id="step-2-as-rnic-reads-the-source">Step 2: A’s RNIC reads the source</h3>
+<p>A’s RNIC resolves the local <code>lkey</code>, translates the local address, and DMA-reads the payload from A’s memory—possibly GPU memory on the sending side as well.</p>
+<h3 id="step-3-packets-cross-the-network">Step 3: packets cross the network</h3>
+<p>The RDMA transport carries the operation, destination virtual address, key, and payload according to the wire protocol. Large writes are segmented across packets.</p>
+<h3 id="step-4-bs-rnic-validates-the-capability">Step 4: B’s RNIC validates the capability</h3>
+<p>B’s RNIC looks up the <code>rkey</code> and checks:</p>
+<div class="expressive-code"><figure class="frame"><figcaption class="header"></figcaption><pre data-language="text"><code><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">Does this key exist?</span></div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">Does it permit remote write?</span></div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">Is the requested range within the MR?</span></div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">Is the queue pair allowed to use it?</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="Does this key exist?Does it permit remote write?Is the requested range within the MR?Is the queue pair allowed to use it?"><div></div></button></div></figure></div>
+<p>A random address and guessed key should not be enough.</p>
+<h3 id="step-5-the-rnic-translates-the-mr-address">Step 5: the RNIC translates the MR address</h3>
+<p>The remote address must fall inside the MR’s IOVA range. The RNIC subtracts the MR base, applies the page geometry, and uses the MKey’s translation state to obtain one or more DMA addresses.</p>
+<div class="expressive-code"><figure class="frame"><figcaption class="header"></figcaption><pre data-language="text"><code><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">remote VA / MR IOVA</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">        </span></span><span style="--0:#ebdbb2;--1:#3c3836">|</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">        </span></span><span style="--0:#ebdbb2;--1:#3c3836">| MKey lookup</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">        </span></span><span style="--0:#ebdbb2;--1:#3c3836">| bounds + permissions</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">        </span></span><span style="--0:#ebdbb2;--1:#3c3836">v</span></div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">MTT/PAS entry</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">        </span></span><span style="--0:#ebdbb2;--1:#3c3836">|</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">        </span></span><span style="--0:#ebdbb2;--1:#3c3836">v</span></div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">RNIC DMA address</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="remote VA / MR IOVA        |        | MKey lookup        | bounds + permissions        vMTT/PAS entry        |        vRNIC DMA address"><div></div></button></div></figure></div>
+<h3 id="step-6-the-rnic-issues-pcie-writes">Step 6: the RNIC issues PCIe writes</h3>
+<p>For a GPU MR, the DMA address targets the peer-visible GPU aperture. The RNIC becomes a PCIe requester and emits memory-write transactions. At the PCIe protocol layer, those requests travel as <strong>Transaction Layer Packets (TLPs)</strong>.</p>
+<figure class="frame diagram">
+  <span class="frame-title">fig. 6 · one remote write, all the way to VRAM</span>
+  <div class="diagram-body">
+    <svg viewBox="0 0 720 340" role="img" aria-label="Diagram: the receive side of a GPUDirect RDMA write. Packets arrive at the ConnectX-7 RNIC, which validates the rkey and translates the MR address through MKey and MTT state into a DMA address. The RNIC then emits PCIe Memory Write TLPs that are routed through the PCIe switch or root complex into the GPU BAR1 address window, where the GPU's aperture translation steers them into framebuffer pages. No CPU and no driver appears in this fast path.">
+      <defs>
+        <marker id="p1f6a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <path d="M 0 0 L 10 5 L 0 10 z" fill="var(--seg)"/>
+        </marker>
+        <marker id="p1f6b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <path d="M 0 0 L 10 5 L 0 10 z" fill="var(--ldr)"/>
+        </marker>
+      </defs>
+      <g font-family="var(--font-mono)" font-size="11">
+        <rect x="60" y="36" width="240" height="66" fill="var(--seg)" opacity="0.14"/>
+        <rect x="60" y="36" width="240" height="66" fill="none" stroke="var(--seg)" stroke-width="1.5"/>
+        <text x="180" y="58" text-anchor="middle" fill="var(--seg)">ConnectX-7 RNIC</text>
+        <text x="180" y="76" text-anchor="middle" font-size="10" fill="var(--muted)">packets in: raddr + rkey + payload</text>
+        <text x="180" y="91" text-anchor="middle" font-size="10" fill="var(--muted)">rkey -> MKey -> MTT/PAS -> DMA addr</text>
+        <rect x="60" y="150" width="240" height="44" fill="none" stroke="var(--muted)" stroke-width="1.2"/>
+        <text x="180" y="169" text-anchor="middle" fill="var(--text)">PCIe switch / root complex</text>
+        <text x="180" y="185" text-anchor="middle" font-size="10" fill="var(--muted)">routes by address, fig. 2's map</text>
+        <rect x="430" y="150" width="230" height="44" fill="var(--ldr)" opacity="0.10"/>
+        <rect x="430" y="150" width="230" height="44" fill="none" stroke="var(--ldr)" stroke-width="1.5"/>
+        <text x="545" y="169" text-anchor="middle" fill="var(--ldr)">GPU BAR1 address window</text>
+        <text x="545" y="185" text-anchor="middle" font-size="10" fill="var(--muted)">fig. 3's aperture</text>
+        <rect x="430" y="252" width="230" height="48" fill="var(--ldr)" opacity="0.18"/>
+        <rect x="430" y="252" width="230" height="48" fill="none" stroke="var(--ldr)" stroke-width="1.8"/>
+        <text x="545" y="272" text-anchor="middle" fill="var(--ldr)">framebuffer pages</text>
+        <text x="545" y="289" text-anchor="middle" font-size="10" fill="var(--muted)">the registered receive buffer</text>
+      </g>
+      <g stroke="var(--seg)" stroke-width="1.6" fill="none" marker-end="url(#p1f6a)">
+        <path d="M 180 102 L 180 146"/>
+        <path d="M 300 172 L 426 172"/>
+      </g>
+      <g stroke="var(--ldr)" stroke-width="1.6" fill="none" marker-end="url(#p1f6b)">
+        <path d="M 545 194 L 545 248"/>
+      </g>
+      <g font-family="var(--font-display)" font-size="10" fill="var(--muted)">
+        <text x="190" y="128">PCIe Memory Write TLPs</text>
+        <text x="363" y="164" text-anchor="middle">posted writes</text>
+        <text x="556" y="224">GPU aperture translation</text>
+      </g>
+      <text x="360" y="326" text-anchor="middle" font-family="var(--font-display)" font-size="11" fill="var(--accent)">all of it was decided in advance: the route by the BARs, the translation by the MKey.</text>
+    </svg>
+    <p class="legend">
+      <span><span class="k" style="background:var(--seg)"></span>RNIC fast path</span>
+      <span><span class="k" style="background:var(--ldr)"></span>GPU aperture and memory</span>
+    </p>
+  </div>
+</figure>
+<h3 id="step-7-the-gpu-consumes-the-data">Step 7: the GPU consumes the data</h3>
+<p>Transport completion and GPU visibility are related but not identical. PCIe posted writes, GPU cache/coherency rules, and CUDA synchronization determine when a GPU kernel may safely consume the new bytes. NCCL and CUDA contain explicit ordering mechanisms for this boundary.</p>
+<p>The drivers establish the translations during registration. Each arriving packet uses the RNIC’s MKey and existing PCIe mappings, without asking the NVIDIA driver to translate it again.</p>
+<hr>
+<h2 id="12-why-bar1-was-such-a-plausible-suspect">12. Why BAR1 was such a plausible suspect</h2>
+<p>When a GPUDirect registration fails, BAR1 is a reasonable hypothesis.</p>
+<p>Registration can consume BAR1 mapping space. Small-BAR GPUs can exhaust the aperture. Firmware can misassign a large BAR. A topology may not support peer routing. An IOMMU configuration may block the intended P2P mapping. NVIDIA’s own documentation recommends checking <code>nvidia-smi -q</code> and platform large-BAR support.</p>
+<p>But BAR1 is only one resource in a long transaction:</p>
+<div class="expressive-code"><figure class="frame"><figcaption class="header"></figcaption><pre data-language="text"><code><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">userspace range</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">    </span></span><span style="--0:#ebdbb2;--1:#3c3836">-&gt; allocation owner identified</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">    </span></span><span style="--0:#ebdbb2;--1:#3c3836">-&gt; lifetime stabilized</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">    </span></span><span style="--0:#ebdbb2;--1:#3c3836">-&gt; pages resolved</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">    </span></span><span style="--0:#ebdbb2;--1:#3c3836">-&gt; peer mapping created</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">    </span></span><span style="--0:#ebdbb2;--1:#3c3836">-&gt; DMA addresses produced</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">    </span></span><span style="--0:#ebdbb2;--1:#3c3836">-&gt; SG table built</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">    </span></span><span style="--0:#ebdbb2;--1:#3c3836">-&gt; MKey allocated</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">    </span></span><span style="--0:#ebdbb2;--1:#3c3836">-&gt; translations loaded</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="userspace range    -> allocation owner identified    -> lifetime stabilized    -> pages resolved    -> peer mapping created    -> DMA addresses produced    -> SG table built    -> MKey allocated    -> translations loaded"><div></div></button></div></figure></div>
+<p><code>ENOMEM</code> can escape from many of those steps:</p>
+<div class="expressive-code"><figure class="frame"><figcaption class="header"></figcaption><pre data-language="text"><code><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">locked-memory accounting</span></div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">kernel allocation failure</span></div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">page-pinning failure</span></div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">page migration failure</span></div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">DMA mapping failure</span></div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">BAR aperture exhaustion</span></div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">MKey/cache exhaustion</span></div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">provider bookkeeping failure</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="locked-memory accountingkernel allocation failurepage-pinning failurepage migration failureDMA mapping failureBAR aperture exhaustionMKey/cache exhaustionprovider bookkeeping failure"><div></div></button></div></figure></div>
+<p>The top-level NCCL line does not preserve which one happened.</p>
+<p>We still needed to find which step had returned the error in production.</p>
+<hr>
+<h2 id="13-the-machine-model-to-carry-forward">13. The machine model to carry forward</h2>
+<p>The three registration paths differ in how they obtain the backing memory:</p>
+<h3 id="ordinary-host-memory">Ordinary host memory</h3>
+<div class="expressive-code"><figure class="frame"><figcaption class="header"></figcaption><pre data-language="text"><code><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">process VA</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">  </span></span><span style="--0:#ebdbb2;--1:#3c3836">-&gt; pin Linux pages long-term</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">  </span></span><span style="--0:#ebdbb2;--1:#3c3836">-&gt; DMA-map for RNIC</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">  </span></span><span style="--0:#ebdbb2;--1:#3c3836">-&gt; load MKey translations</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="process VA  -> pin Linux pages long-term  -> DMA-map for RNIC  -> load MKey translations"><div></div></button></div></figure></div>
+<h3 id="gpu-memory-through-nvidia-peermem">GPU memory through <code>nvidia-peermem</code></h3>
+<div class="expressive-code"><figure class="frame"><figcaption class="header"></figcaption><pre data-language="text"><code><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">CUDA VA</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">  </span></span><span style="--0:#ebdbb2;--1:#3c3836">-&gt; NVIDIA P2P page table</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">  </span></span><span style="--0:#ebdbb2;--1:#3c3836">-&gt; map GPU pages for RNIC</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">  </span></span><span style="--0:#ebdbb2;--1:#3c3836">-&gt; load MKey translations</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="CUDA VA  -> NVIDIA P2P page table  -> map GPU pages for RNIC  -> load MKey translations"><div></div></button></div></figure></div>
+<h3 id="gpu-memory-through-dma-buf">GPU memory through DMA-BUF</h3>
+<div class="expressive-code"><figure class="frame"><figcaption class="header"></figcaption><pre data-language="text"><code><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">CUDA allocation</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">  </span></span><span style="--0:#ebdbb2;--1:#3c3836">-&gt; NVIDIA exports DMA-BUF</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">  </span></span><span style="--0:#ebdbb2;--1:#3c3836">-&gt; mlx5 attaches and maps</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">  </span></span><span style="--0:#ebdbb2;--1:#3c3836">-&gt; load MKey translations</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="CUDA allocation  -> NVIDIA exports DMA-BUF  -> mlx5 attaches and maps  -> load MKey translations"><div></div></button></div></figure></div>
+<p>All three end in the same fast-path promise:</p>
+<blockquote>
+<p>Given this key and an address in this region, the RNIC can reach stable DMA destinations without consulting a process page table.</p>
+</blockquote>
+<p>Part 2 begins where that model misled us. The failing NCCL connection used GPUDirect RDMA, the logs mentioned memory registration, and the fleet had already spent time investigating GPU mappings.</p>
+<p>The page that finally explained the failure was in host RAM.</p>
+<hr>
+<h2 id="source-map">Source map</h2>
+<p>The mechanism above is grounded in:</p>
+<ul>
+<li>NVIDIA, <a href="https://docs.nvidia.com/cuda/gpudirect-rdma/">GPUDirect RDMA documentation</a>: PCI BARs, BAR mappings, <code>nvidia_p2p_get_pages()</code>, device-specific DMA mapping, synchronization, and <code>nvidia-peermem</code>.</li>
+<li>NVIDIA NVML, <a href="https://docs.nvidia.com/deploy/nvml-api/group__nvmlDeviceQueries.html"><code>nvmlDeviceGetBAR1MemoryInfo</code></a>: BAR1 as the framebuffer mapping used by CPUs and third-party PCIe devices.</li>
+<li>rdma-core, <a href="https://github.com/linux-rdma/rdma-core/blob/master/libibverbs/man/ibv_reg_mr.3"><code>ibv_reg_mr(3)</code></a>: MR APIs, access flags, IOVA, <code>lkey</code>, and <code>rkey</code>.</li>
+<li>Linux v6.6, <a href="https://github.com/torvalds/linux/blob/v6.6/drivers/infiniband/core/umem.c"><code>drivers/infiniband/core/umem.c</code></a>: long-term page pinning, SG construction, and DMA mapping for ordinary userspace MRs.</li>
+<li>Linux v6.6, <a href="https://github.com/torvalds/linux/blob/v6.6/drivers/infiniband/hw/mlx5/mr.c"><code>drivers/infiniband/hw/mlx5/mr.c</code></a>: mlx5 user-MR and DMA-BUF-MR creation.</li>
+<li>NCCL 2.17.1, <a href="https://github.com/NVIDIA/nccl/blob/v2.17.1-1/src/transport/net_ib.cc"><code>src/transport/net_ib.cc</code></a>: <code>ibv_reg_mr_iova2()</code> and <code>ibv_reg_dmabuf_mr()</code> selection in the IB plugin.</li>
+<li>NCCL 2.17.1, <a href="https://github.com/NVIDIA/nccl/blob/v2.17.1-1/src/init.cc"><code>src/init.cc</code></a> and <a href="https://github.com/NVIDIA/nccl/blob/v2.17.1-1/src/transport/net.cc"><code>src/transport/net.cc</code></a>: DMA-BUF capability probing and per-network-device pointer-support checks.</li>
+<li>NVIDIA GPU Operator, <a href="https://docs.nvidia.com/datacenter/cloud-native/gpu-operator/latest/gpu-operator-rdma.html">GPUDirect RDMA prerequisites</a>: open kernel modules, CUDA, kernel, GPU, and network-driver requirements for the DMA-BUF path.</li>
+<li>NVIDIA R525, <a href="https://github.com/NVIDIA/open-gpu-kernel-modules/blob/525.105.17/kernel-open/nvidia-peermem/nvidia-peermem.c"><code>nvidia-peermem.c</code></a>: peer ownership, P2P page acquisition, and RNIC-specific DMA mapping.</li>
+<li>Linux, <a href="https://docs.kernel.org/driver-api/dma-buf.html">DMA-BUF documentation</a>: exporter/importer attachment and mapping model.</li>
+</ul>
+</div><div class="frame series-nav"><span class="frame-title">series · Memory Registration, All the Way Down</span><span class="frame-tag">part 1 of 3</span><div class="series-nav-links"><a href="/series/memory-registration-all-the-way-down/">all parts</a><a href="/blog/gpu-registration-failure-from-host-ram/">Part 2: howtf did a GPU memory-registration error come from host RAM? →</a></div></div><nav class="frame series-nav related-reading" aria-label="Related reading"><span class="frame-title">related reading</span><div class="series-nav-links"><a href="/blog/four-bytes-one-page/">howtf did a four-byte buffer crash the checkpoint worker?</a><a href="/blog/asking-the-clock-to-slow-down/">howtf did the clock just keep slowing down?</a><a href="/blog/close-is-not-a-message/">howtf did the training job hang after the training was done?</a><a href="/topics/rdma/">RDMA deep dives</a></div></nav><div style="margin-top:1.5rem"><section class="subscribe" aria-labelledby="subscribe-heading"><div class="subscribe-intro"><h2 id="subscribe-heading" class="frame-title">subscribe</h2><div class="subscribe-links"><a href="https://www.linkedin.com/in/shde/">LinkedIn</a></div></div><form class="subscribe-form" action="https://buttondown.com/api/emails/embed-subscribe/howtf" method="post" target="_blank"><label for="nl-email">a deep dive every month or two:</label><div class="subscribe-fields"><input id="nl-email" type="email" name="email" required autocomplete="email" placeholder="you@example.com"><button type="submit">follow</button></div></form></section></div></article></div></main><dialog class="contents-dialog" aria-label="Article contents"><header class="dialog-header"><span>backtrace</span><button data-close-dialog aria-label="Close contents">Close ×</button></header><nav class="contents-list" aria-label="Jump to section"></nav></dialog><dialog class="figure-dialog" aria-label="Expanded diagram"><header class="dialog-header"><span class="inspection-title">Diagram</span><div><button data-inspect-size aria-pressed="false">Actual size</button><button data-close-dialog aria-label="Close diagram">Close ×</button></div></header><div class="inspection-content"></div></dialog><footer class="site-footer"><nav aria-label="Footer navigation"><a href="/privacy/">Privacy</a> · <a href="#top">Back to top ↑</a></nav></footer><script type="module">var e=[...document.querySelectorAll(`.theme-toggle`)],t=()=>{let t=document.documentElement.dataset.theme===`dark`;document.querySelectorAll(`[data-theme-name]`).forEach(e=>e.textContent=t?`Dark`:`Light`),e.forEach(e=>e.setAttribute(`aria-label`,`Switch to ${t?`light`:`dark`} theme`))};e.forEach(e=>e.addEventListener(`click`,()=>{let e=document.documentElement.dataset.theme===`dark`?`light`:`dark`;document.documentElement.dataset.theme=e;try{localStorage.setItem(`howtf-theme`,e)}catch{}t()})),matchMedia(`(prefers-color-scheme: dark)`).addEventListener(`change`,e=>{try{let e=localStorage.getItem(`howtf-theme`);if(e===`dark`||e===`light`)return}catch{}document.documentElement.dataset.theme=e.matches?`dark`:`light`,t()}),t();</script></body></html><script type="module" src="/_astro/_...slug_.astro_astro_type_script_index_0_lang.2E6PLGbz.js"></script>

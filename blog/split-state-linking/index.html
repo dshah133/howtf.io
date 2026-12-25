@@ -1,0 +1,536 @@
+<!DOCTYPE html><html lang="en" data-theme="light"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>howtf can a device be both present and not found? · howtf.io</title><meta name="description" content="A recurring production SEV, an RDMA device that was present and not found, and the decades-old linker rule that split one library's state into two. An InfiniBand deep dive from the linker's side. Part 2 of Linking &amp; Loading."><meta name="author" content="Deep Shah"><meta name="generator" content="Astro v7.0.7"><link rel="canonical" href="https://howtf.io/blog/split-state-linking/"><link rel="icon" href="/favicon.svg" type="image/svg+xml"><link rel="alternate" type="application/rss+xml" title="howtf.io" href="/rss.xml"><meta property="og:title" content="howtf can a device be both present and not found? · howtf.io"><meta property="og:description" content="A recurring production SEV, an RDMA device that was present and not found, and the decades-old linker rule that split one library's state into two. An InfiniBand deep dive from the linker's side. Part 2 of Linking &amp; Loading."><meta property="og:type" content="article"><meta property="og:url" content="https://howtf.io/blog/split-state-linking/"><meta property="og:site_name" content="howtf.io"><meta property="og:image" content="https://howtf.io/og/blog/split-state-linking.png"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta name="twitter:card" content="summary_large_image"><meta name="twitter:title" content="howtf can a device be both present and not found? · howtf.io"><meta name="twitter:description" content="A recurring production SEV, an RDMA device that was present and not found, and the decades-old linker rule that split one library's state into two. An InfiniBand deep dive from the linker's side. Part 2 of Linking &amp; Loading."><meta name="twitter:image" content="https://howtf.io/og/blog/split-state-linking.png"><link rel="preload" href="/fonts/iAWriterQuattroS-Regular.woff2" as="font" type="font/woff2" crossorigin><script>
+      ;(() => {
+        let theme = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"
+        try {
+          const saved = localStorage.getItem("howtf-theme")
+          if (saved === "dark" || saved === "light") theme = saved
+        } catch {}
+        document.documentElement.dataset.theme = theme
+      })()
+    </script><script type="application/ld+json">{"@context":"https://schema.org","@type":"BlogPosting","headline":"howtf can a device be both present and not found?","description":"A recurring production SEV, an RDMA device that was present and not found, and the decades-old linker rule that split one library's state into two. An InfiniBand deep dive from the linker's side. Part 2 of Linking & Loading.","keywords":"linker, elf, rdma, static-linking","datePublished":"2026-03-30T00:00:00.000Z","dateModified":"2026-09-05T00:00:00.000Z","url":"https://howtf.io/blog/split-state-linking/","mainEntityOfPage":"https://howtf.io/blog/split-state-linking/","isPartOf":{"@type":"CreativeWorkSeries","name":"Linking & Loading","url":"https://howtf.io/series/linking-and-loading/"},"image":"https://howtf.io/og/blog/split-state-linking.png","author":{"@type":"Person","name":"Deep Shah","url":"https://howtf.io","sameAs":["https://www.linkedin.com/in/shde/"]}}</script><script type="application/ld+json">{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"howtf.io","item":"https://howtf.io/"},{"@type":"ListItem","position":2,"name":"Linking & Loading","item":"https://howtf.io/series/linking-and-loading/"},{"@type":"ListItem","position":3,"name":"howtf can a device be both present and not found?","item":"https://howtf.io/blog/split-state-linking/"}]}</script><!-- GoatCounter analytics (free, no cookies). count.js skips localhost. --><script data-goatcounter="https://dshah.goatcounter.com/count" async src="https://gc.zgo.at/count.js"></script><script>
+      // Count clicks on links that leave howtf.io (e.g. to howtf-examples) as
+      // GoatCounter events named "ext:<url>". count() sends via sendBeacon, so
+      // the hit survives the page navigating away.
+      ;(() => {
+        const onClick = (e) => {
+          if (e.type === "auxclick" && e.button !== 1) return // middle button only
+          const a = e.target instanceof Element && e.target.closest("a[href]")
+          if (!a || a.host === location.host || !/^https?:$/.test(a.protocol)) return
+          window.goatcounter?.count?.({
+            path: "ext:" + a.href,
+            title: (a.textContent || "").trim().slice(0, 100),
+            event: true,
+          })
+        }
+        document.addEventListener("click", onClick)
+        document.addEventListener("auxclick", onClick) // middle-click opens a new tab
+      })()
+    </script><link rel="stylesheet" href="/_astro/Base.CdQRqgCt.css"></head><body id="top"><a class="skip-link" href="#main">Skip to content</a><header class="site-header"><a class="wordmark" href="/" aria-label="howtf.io home"><svg class="site-mark" viewBox="0 0 48 48" width="32" height="32" aria-hidden="true" focusable="false"><path fill="currentColor" d="M6 28l18 9 18-9v6l-18 9-18-9z"></path><path fill="currentColor" d="M6 19l18 9 18-9v6l-18 9-18-9z"></path><path fill="currentColor" fill-rule="evenodd" d="M3 10 21 1l18 9v5l-18 9-18-9zm10 0 8 4 8-4-8-4z"></path><path fill="var(--accent)" d="m35 17 5-2.5 5 2.5-5 2.5z"></path></svg>howtf.io</a><nav aria-label="Main navigation"><a href="/blog/" aria-current="page">posts</a><a href="/series/">series</a><a href="/about/">about</a></nav><button type="button" class="theme-toggle" aria-label="Switch to dark theme"><span class="theme-disc" aria-hidden="true"></span><span data-theme-name>Light</span></button></header><div class="reading-bar" aria-hidden="true" inert><a href="/" class="reading-home" aria-label="howtf.io home"><svg class="site-mark" viewBox="0 0 48 48" width="32" height="32" aria-hidden="true" focusable="false"><path fill="currentColor" d="M6 28l18 9 18-9v6l-18 9-18-9z"></path><path fill="currentColor" d="M6 19l18 9 18-9v6l-18 9-18-9z"></path><path fill="currentColor" fill-rule="evenodd" d="M3 10 21 1l18 9v5l-18 9-18-9zm10 0 8 4 8-4-8-4z"></path><path fill="var(--accent)" d="m35 17 5-2.5 5 2.5-5 2.5z"></path></svg></a><a href="#main" class="reading-location"><span class="reading-index"></span><span class="reading-heading">howtf can a device be both present and not found?</span></a><button type="button" data-open-contents>Contents</button><button type="button" class="theme-toggle" aria-label="Switch to dark theme"><span class="theme-disc" aria-hidden="true"></span></button><a href="#main" class="reading-top" aria-label="Back to article title">↑</a></div><main class="page post-page" id="main"><header class="post-header"><h1>howtf can a device be both present and not found?</h1><p class="dek">A recurring production SEV, an RDMA device that was present and not found, and the decades-old linker rule that split one library&#39;s state into two. An InfiniBand deep dive from the linker&#39;s side. Part 2 of Linking &amp; Loading.</p><p class="meta"><b>Deep Shah</b><span>Mar 30, 2026</span><span>updated Sep 5, 2026</span><span>31 min read</span><span class="chip-pill">Linking &amp; Loading · Part 2</span></p></header><div class="post-grid"><nav class="rail" aria-label="table of contents" data-toc><details class="rail-toc" open><summary class="rail-title">backtrace</summary><ol><li><a href="#1-present-and-not-found"><span class="fno">#0</span><span>Present, and not found</span></a></li><li><a href="#2-the-investigation"><span class="fno">#1</span><span>The investigation</span></a></li><li><a href="#3-what-was-actually-happening"><span class="fno">#2</span><span>What was actually happening</span></a></li><li><a href="#4-reproducing-it"><span class="fno">#3</span><span>Reproducing it</span></a></li><li class="sub"><a href="#the-production-topology-reproduced"><span>The production topology, reproduced</span></a></li><li class="sub"><a href="#the-trigger-isolated"><span>The trigger, isolated</span></a></li><li><a href="#5-why-nothing-warned"><span class="fno">#4</span><span>Why nothing warned</span></a></li><li><a href="#6-fixes-the-folklore-one-that-fails-and-the-ones-that-work"><span class="fno">#5</span><span>Fixes: the folklore one that fails, and the ones that work</span></a></li><li><a href="#7-how-common-is-this-really"><span class="fno">#6</span><span>How common is this, really?</span></a></li><li><a href="#8-what-should-change"><span class="fno">#7</span><span>What should change</span></a></li><li><a href="#appendices"><span class="fno">#8</span><span>Appendices</span></a></li><li class="sub"><a href="#appendix-a-the-buck-machinery-omnibus-link-groups-and-the-2-gib-wall"><span>Appendix A: The Buck machinery (omnibus, link groups, and the 2 GiB wall)</span></a></li><li class="sub"><a href="#appendix-b-two-preconditions-for-the-capture"><span>Appendix B: Two preconditions for the capture</span></a></li><li class="sub"><a href="#appendix-c-the-reproducers-edge-rows-hidden-visibility-and-copy-relocation"><span>Appendix C: The reproducer’s edge rows (hidden visibility and copy relocation)</span></a></li><li class="sub"><a href="#appendix-d-symsplit-a-binding-simulator-not-a-duplicate-lister"><span>Appendix D: symsplit (a binding simulator, not a duplicate lister)</span></a></li><li class="sub"><a href="#appendix-e-the-wheel-survey-full-numbers"><span>Appendix E: The wheel survey (full numbers)</span></a></li></ol></details></nav><article class="article"><div class="article-body"><blockquote>
+<p><strong>Linking &amp; Loading, Part 2.</strong> Part 1, <a href="/blog/ELF-Linking-101/"><em>howtf does <code>./app</code> reach <code>main()</code>?</em></a>, traced the machinery: ELF, <code>ld.so</code>, symbol resolution, the PLT/GOT, relocations. This one is about what that machinery does to you when the same symbol exists twice.</p>
+</blockquote>
+<hr>
+<h2 id="1-present-and-not-found">1. Present, and not found</h2>
+<p>Training jobs began failing at startup with an RDMA no-device error, equivalent to <code>ibv_get_device_list()</code> returning an empty list:</p>
+<div class="expressive-code"><link rel="stylesheet" href="/_astro/ec.2h6ab.css"><script type="module" src="/_astro/ec.0vx5m.js"></script><figure class="frame"><figcaption class="header"></figcaption><pre data-language="text"><code><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">No IB devices found</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="No IB devices found"><div></div></button></div></figure></div>
+<p>The error led us toward hardware checks: cables, firmware, and the driver.</p>
+<p>But the machine was fine. The device was present by every check anyone could run: it showed up in enumeration, the driver was loaded. And the failing consumer was the last one anyone would suspect: NCCL, the most battle-tested RDMA consumer in the fleet, code nobody had touched, reporting <code>No IB devices found</code> at startup, every time, in some binaries and not others. All of them built from the same torch commit.</p>
+<p>Some context, because the shape of the build matters later. This was at Meta. The binaries were application training binaries composed by Buck, with PyTorch built in-house and statically linked: hermetic builds and fast startup are worth a great deal at that scale, <a href="/blog/ELF-Linking-101/#61-why-hyperscalers-link-statically">the exact case Part 1 made for why hyperscalers link statically</a>.</p>
+<p>Buck had two strategies for packaging a binary’s native code, and the fleet was mid-migration between them. Binaries still on the older <strong>omnibus</strong> strategy hid the bundled verbs symbols. Binaries migrated to <strong>link groups</strong> published them.</p>
+<p>The two shapes, briefly. <a href="https://buck.build/javadoc/com/facebook/buck/cxx/Omnibus.html">Omnibus</a> merges most of a binary’s native code (torch and everything under it) “into a single giant shared library,” then hides what it merged: the blob is linked behind a version script ending in <code>local: *;</code>, localizing every symbol except the exact set the Python-facing roots need. Meta had written down the hazard of that kind of merge back in <a href="https://engineering.fb.com/2018/01/23/android/android-native-library-merging/">2018</a>, in the Android sibling of this exact machinery: native-library merging “works great, as long as there are no common symbols between the libraries being merged.”</p>
+<p>But a merged blob at training scale eventually outgrows x86-64’s ±2 GiB relocation reach, the same wall <a href="/blog/ELF-Linking-101/#62-the-consequence-the-2-gib-relocation-barrier">Part 1 hit at the end of its static-linking detour</a>. The way past it is <a href="https://github.com/facebook/buck2/blob/main/prelude/linking/link_groups_explained.md">link groups</a>: carve the binary’s native dependency graph into several shared libraries, each under the limit. A link group is still a merge, but it lands with the opposite symbol posture. Each group is a genuine shared library, wired to the binary through <code>DT_NEEDED</code>, and its boundary symbols are <em>exported</em> into the process’s dynamic symbol tables so the pieces can find each other at runtime. The full machinery (the version script, the relocation arithmetic, the linker flags, and one public torch casualty) is in <a href="#appendix-a-the-buck-machinery-omnibus-link-groups-and-the-2-gib-wall">Appendix A</a>.</p>
+<figure class="frame diagram">
+  <span class="frame-title">fig. 1 · one bundled copy, two postures</span>
+  <div class="diagram-body">
+    <svg viewBox="0 0 720 410" role="img" aria-label="Diagram: the same bundled verbs stack takes two postures depending on build strategy — merged into a libomnibus blob its symbols are localized by the version script and nothing reaches the process's global scope, while carved into a link group it becomes a real shared library whose symbols are exported into the global scope">
+      <defs>
+        <marker id="p2f1a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <path d="M 0 0 L 10 5 L 0 10 z" fill="var(--accent)"/>
+        </marker>
+        <marker id="p2f1m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <path d="M 0 0 L 10 5 L 0 10 z" fill="var(--muted)"/>
+        </marker>
+      </defs>
+      <g font-family="var(--font-mono)" font-size="11">
+        <!-- shared origin -->
+        <rect x="200" y="30" width="320" height="46" fill="var(--sec)" opacity="0.07"/>
+        <rect x="200" y="30" width="320" height="46" fill="none" stroke="var(--sec)" stroke-width="1.5"/>
+        <text x="360" y="49" text-anchor="middle" fill="var(--sec)">libibverbs + mlx5, bundled at build time</text>
+        <text x="360" y="66" text-anchor="middle" font-size="10" fill="var(--muted)">same source, same commit</text>
+        <!-- omnibus posture -->
+        <rect x="28" y="122" width="306" height="128" fill="var(--seg)" opacity="0.07"/>
+        <rect x="28" y="122" width="306" height="128" fill="none" stroke="var(--seg)" stroke-width="1.5"/>
+        <text x="44" y="144" fill="var(--seg)">libomnibus.so — the merge</text>
+        <text x="44" y="160" font-size="10" fill="var(--muted)">version script ends: local: *;</text>
+        <rect x="46" y="174" width="270" height="58" fill="none" stroke="var(--muted)" stroke-dasharray="3 3"/>
+        <text x="58" y="197" fill="var(--sec)">verbs copy — localized</text>
+        <text x="58" y="218" font-size="10" fill="var(--muted)">hidden inside the blob</text>
+        <!-- link-group posture -->
+        <rect x="386" y="122" width="306" height="128" fill="var(--seg)" opacity="0.07"/>
+        <rect x="386" y="122" width="306" height="128" fill="none" stroke="var(--seg)" stroke-width="1.5"/>
+        <text x="402" y="144" fill="var(--seg)">a link group — the split</text>
+        <text x="402" y="160" font-size="10" fill="var(--muted)">a genuine .so, wired by DT_NEEDED</text>
+        <rect x="404" y="174" width="270" height="58" fill="none" stroke="var(--muted)" stroke-dasharray="3 3"/>
+        <text x="416" y="197" fill="var(--sec)">verbs copy — exported</text>
+        <text x="416" y="218" font-size="10" fill="var(--muted)">default visibility, boundary published</text>
+        <!-- global scope -->
+        <rect x="28" y="312" width="664" height="52" fill="var(--ldr)" opacity="0.07"/>
+        <rect x="28" y="312" width="664" height="52" fill="none" stroke="var(--ldr)" stroke-width="1.5"/>
+        <text x="44" y="333" fill="var(--ldr)">the process's global dynamic scope</text>
+        <text x="181" y="352" text-anchor="middle" font-size="10" fill="var(--muted)">no verbs names here</text>
+        <text x="539" y="352" text-anchor="middle" font-size="10" fill="var(--accent)">verbs_register_driver_&lt;N&gt; · ibv_* — on offer</text>
+      </g>
+      <g stroke-width="1.5" fill="none">
+        <path d="M 300 80 C 260 96, 220 102, 190 118" stroke="var(--muted)" marker-end="url(#p2f1m)"/>
+        <path d="M 420 80 C 460 96, 500 102, 530 118" stroke="var(--muted)" marker-end="url(#p2f1m)"/>
+        <path d="M 181 254 L 181 308" stroke="var(--muted)" stroke-dasharray="4 4" marker-end="url(#p2f1m)"/>
+        <path d="M 539 254 L 539 308" stroke="var(--accent)" marker-end="url(#p2f1a)"/>
+      </g>
+      <g font-family="var(--font-display)" font-size="10">
+        <text x="193" y="284" fill="var(--muted)">exports nothing</text>
+        <text x="551" y="284" fill="var(--accent)">exports its symbols</text>
+      </g>
+      <text x="360" y="394" text-anchor="middle" font-family="var(--font-display)" font-size="11" fill="var(--accent)">same copy, opposite postures: what omnibus hides, a link group publishes</text>
+    </svg>
+    <p class="legend">
+      <span><span class="k" style="background:var(--sec)"></span>the bundled verbs copy</span>
+      <span><span class="k" style="background:var(--seg)"></span>build artifact</span>
+      <span><span class="k" style="background:var(--ldr)"></span>global scope</span>
+      <span><span class="k" style="background:var(--accent)"></span>exported names</span>
+    </p>
+  </div>
+</figure>
+<p>The migration between the two ran application by application: some training binaries still composed as one libomnibus, others already carved into link groups. That matters here for two reasons. First, either composition sweeps the binary’s native dependencies into the artifact itself. Among them, in these binaries, was the RDMA user-space stack: libibverbs and the mlx5 provider, the code that enumerates RDMA devices, bundled at build time rather than taken from the host the binary lands on.</p>
+<p>Second, the <em>posture</em> of that bundled copy (localized inside an omnibus blob, or exported from a link group) depended on which side of the migration a given binary stood.</p>
+<p>Torch was one ingredient; the final artifact was each application’s own training binary. And some of those binaries, depending on what they trained on, carried support for MTIA, Meta’s own accelerator, served by an in-house collective-communication library newly enabled in the Torch backend. It was that library that pulled the verbs stack into the composition at all.</p>
+<p>So: two collective libraries in one process. NCCL/NCCLX for the GPUs, the in-house library for MTIA. Both walk the same device list at startup. The new MTIA path was the one that worked.</p>
+<h2 id="2-the-investigation">2. The investigation</h2>
+<p>The first guess, always, is hardware. That is what the error says, that is where on-call muscle memory goes, and that is where this one went. We checked the hardware: no issues, everything looked fine. We ran the basic IP and connectivity tests: passed. The device was cabled, enumerated, and reachable, and other binaries were using it happily on the same machine, which cleared the host too.</p>
+<p>The in-house library could enumerate the RDMA devices inside the same process where NCCL found none. That made a hardware-only explanation hard to sustain. We needed to compare how the two consumers reached libibverbs.</p>
+<p>The in-house library was <em>linked</em> against the verbs copy bundled into the binary. NCCL in its stock build doesn’t link the verbs library at all: it <a href="https://github.com/NVIDIA/nccl/blob/master/src/misc/ibvsymbols.cc">dlopens <code>libibverbs</code> at runtime</a> and takes every entry point from that handle by versioned <code>dlvsym</code>, a handle-scoped lookup, the after-<code>main()</code> loading machinery from <a href="/blog/ELF-Linking-101/#appendix-h-runtime-loading-dlopendlsym">Part 1’s Appendix H</a>.</p>
+<p>And every one of these binaries came from one torch commit, so the shared code was the same everywhere. Working versus broken didn’t track hosts, and it didn’t track that shared source. It tracked <em>binaries</em>. That doesn’t eliminate every difference (two binaries can still diverge in dependencies, configuration, environment), but it aims the suspicion at the step where all of those become bits: how each binary was composed and linked.</p>
+<figure class="frame diagram">
+  <span class="frame-title">fig. 2 · the elimination ladder: everything cleared except the link</span>
+  <div class="diagram-body">
+    <svg viewBox="0 0 720 320" role="img" aria-label="Diagram: an elimination ladder of suspects — the hardware, the network, the host, the driver and kernel, and the shared source are each cleared by evidence, aiming suspicion at the link, the step where each binary's composition, dependencies, and flags become bits">
+      <g font-family="var(--font-display)" font-size="10" fill="var(--muted)">
+        <text x="36" y="34">suspect</text>
+        <text x="220" y="34">evidence</text>
+        <text x="600" y="34">verdict</text>
+      </g>
+      <line x1="30" y1="44" x2="690" y2="44" stroke="var(--border)"/>
+      <g font-family="var(--font-mono)" font-size="11" fill="var(--text)">
+        <text x="36" y="70">the hardware</text>
+        <text x="36" y="106">the network</text>
+        <text x="36" y="142">the host</text>
+        <text x="36" y="178">the driver + kernel</text>
+        <text x="36" y="214">the shared source</text>
+      </g>
+      <g font-family="var(--font-display)" font-size="10" fill="var(--muted)">
+        <text x="220" y="70">checked — cabled, enumerated, no issues found</text>
+        <text x="220" y="106">IP and connectivity tests pass</text>
+        <text x="220" y="142">other binaries use the same device, same machine</text>
+        <text x="220" y="178">the in-house consumer sees every device, same process</text>
+        <text x="220" y="214">every binary built from one torch commit</text>
+      </g>
+      <g font-family="var(--font-mono)" font-size="11" fill="var(--ldr)">
+        <text x="600" y="70">✓ cleared</text>
+        <text x="600" y="106">✓ cleared</text>
+        <text x="600" y="142">✓ cleared</text>
+        <text x="600" y="178">✓ cleared</text>
+        <text x="600" y="214">✓ cleared</text>
+      </g>
+      <g stroke="var(--border)">
+        <line x1="30" y1="82" x2="690" y2="82"/>
+        <line x1="30" y1="118" x2="690" y2="118"/>
+        <line x1="30" y1="154" x2="690" y2="154"/>
+        <line x1="30" y1="190" x2="690" y2="190"/>
+        <line x1="30" y1="226" x2="690" y2="226"/>
+      </g>
+      <rect x="30" y="244" width="660" height="40" fill="var(--accent)" opacity="0.1"/>
+      <rect x="30" y="244" width="660" height="40" fill="none" stroke="var(--accent)" stroke-width="1.5"/>
+      <text x="36" y="269" font-family="var(--font-mono)" font-size="11" fill="var(--accent)">the link</text>
+      <text x="220" y="262" font-family="var(--font-display)" font-size="10" fill="var(--text)">where composition, dependencies, and flags</text>
+      <text x="220" y="276" font-family="var(--font-display)" font-size="10" fill="var(--text)">become bits — the step that differed</text>
+      <text x="600" y="269" font-family="var(--font-mono)" font-size="11" fill="var(--accent)">← what's left</text>
+      <text x="360" y="308" text-anchor="middle" font-family="var(--font-display)" font-size="11" fill="var(--muted)">working vs broken tracked binaries, not hosts, not source</text>
+    </svg>
+    <p class="legend">
+      <span><span class="k" style="background:var(--ldr)"></span>suspect cleared</span>
+      <span><span class="k" style="background:var(--accent)"></span>the remaining suspect</span>
+    </p>
+  </div>
+</figure>
+<p>This was a recurring SEV. An earlier occurrence had been mitigated without a full root cause, and the failure had returned.</p>
+<p>The investigation crossed several layers: how shared libraries are loaded for a binary, how Python links native extensions, and how the RDMA user-space drivers initialize. The root cause, once it surfaced, fit in a sentence: a symbol collision, from double inclusion of the same shared library.</p>
+<p>Because once we looked inside those binaries, the constructors <em>had</em> run. A verbs stack (libibverbs, the mlx5 provider) initialized and registered its devices; the in-house library discovered them and ran happily on top. NCCL’s discovery, in the same process, still came back empty. The state that initialization filled and the state that NCCL’s discovery read had the same symbol names, and were not the same memory.</p>
+<h2 id="3-what-was-actually-happening">3. What was actually happening</h2>
+<blockquote>
+<p><strong>Four ELF rules this section leans on</strong> (all from <a href="/blog/ELF-Linking-101/">Part 1</a>). One, the global scope wins a relocation lookup: for a newly loaded object, glibc searches the main program and its startup dependencies before the object’s own group. Two, <code>RTLD_LOCAL</code> is not a private namespace: it keeps a dlopened library’s names out of the global scope, but does not stop that library from seeing global definitions already there. Three, a handle lookup changes the search root: <code>dlsym</code>/<code>dlvsym</code> on a handle searches that object and its own dependencies, nobody else’s. Four, a pointer returned by <code>dlvsym</code> is already an address: calling through it triggers no second lookup.</p>
+</blockquote>
+<blockquote>
+<p><strong>Evidence status.</strong> I no longer have the internal diffs, so the graph below is a best-fit reconstruction, and it is worth being explicit about what rests on what. <em>Observed</em> during the incident: the hardware was present, the in-house consumer saw the devices, NCCL did not, and working-versus-broken tracked the binary, not the host or the source. <em>Verified from public source:</em> NCCL dlopens verbs and takes its entry points by <code>dlvsym</code>, rdma-core keeps a per-instance driver registry, and glibc searches the global scope before a newly loaded object’s own dependency group. <em>Reconstructed:</em> the bundled registration symbol was exported from a link-group DSO and captured the system provider’s registration. <em>Demonstrated separately:</em> the two labs in section 4. <em>Unavailable:</em> the original failing binary’s own binding trace and link map.</p>
+</blockquote>
+<p>In <a href="/blog/ELF-Linking-101/#part-iii-the-loader-takes-control-user-mode">Part 1</a> we traced how a dynamically linked program comes to life: <code>ld.so</code> maps the executable and its libraries, builds the lookup scope, and resolves every reference to exactly one definition, <em>per lookup</em>.</p>
+<p>What Part 1 never had to confront is that “one definition per lookup” is not “one definition.” If a strong, non-weak C symbol is defined in two modules, both definitions exist in the process image, and which one a reference binds to depends on where that reference lives and how its module was built. No error fires, because the two definitions never enter the same link: one is compiled into the executable, the other into a shared library, and a shared library’s definitions do not collide at link time with the executable’s. C does have a one-definition rule (§6.9 requires exactly one external definition per name in the whole program), but violating it is undefined behavior with no diagnostic required, and nothing in the separately-linked ELF pipeline is positioned to enforce it across that boundary.</p>
+<p>Who wins when both copies exist? Whichever definition comes first in the global scope, and the scope is searched executable-first: this is Part 1’s lookup-order rule doing exactly what it promised. So when the executable exports the name (and GNU ld puts it in the executable’s dynamic symbol table as soon as a shared library on the link line references it, even without <code>-rdynamic</code>), every dynamically resolved reference to the duplicated name lands on the executable’s copy. That’s interposition, the same feature that lets <code>LD_PRELOAD</code> swap in a debugging allocator.</p>
+<p>Crucially, in a default build it applies to the shared library’s <em>own</em> references too: the library calls its own functions through the same lookup (the <a href="/blog/ELF-Linking-101/#34-lazy-binding-watched-live">PLT indirection from Part 1</a>), gets the executable’s copy like everyone else, and the process stays consistent on one winner. Wasteful, but coherent.</p>
+<p>The process can stop agreeing on one winner in more than one way. The cleanest trigger, the one the reproducer in section 4 uses to make the split happen on demand, is a library that opts out of being interposed. Build a shared library with <code>-Bsymbolic-functions</code> (or protected visibility) and its internal references are bound to its own definitions at link time, skipping the runtime lookup. Now the two copies stop agreeing: the library’s constructor runs against the library’s copy, while every other module’s references still resolve through the global scope to the executable’s copy.</p>
+<p>The incident reached the same split through a different door: the migration from section 1. Its double inclusion, the one the root cause named, had two copies with names and a history. <strong>Copy A</strong>, the bundled copy, arrived with the in-house collective library: enabling MTIA support pulled libibverbs and the mlx5 provider into the binary’s composition. In a binary still composed as libomnibus, that copy was merged into the blob and <em>localized</em>: section 1’s <code>local: *;</code> version script kept the verbs symbols out of the process’s dynamic symbol tables entirely, and every verbs call the in-house library made resolved to that internal copy, end to end.</p>
+<p>(rdma-core is happy to live self-contained: a static build <a href="https://github.com/linux-rdma/rdma-core/blob/master/libibverbs/dynamic_driver.c">compiles the dlopen loader out entirely</a> and pulls providers in through <a href="https://github.com/linux-rdma/rdma-core/blob/master/libibverbs/static_driver.c"><code>ibv_static_providers()</code></a>.)</p>
+<p><strong>Copy B</strong> was the system’s: the same stack reached at runtime through <code>dlopen</code>. That is how NCCL gets its verbs, deliberately <a href="https://github.com/NVIDIA/nccl/blob/master/src/misc/ibvsymbols.cc">loading <code>libibverbs</code> at runtime</a> instead of linking it, with a bare-name <code>dlopen("libibverbs.so.1")</code> that the loader’s search resolved, on these hosts, to the system copy. And it is how that libibverbs in turn finds its hardware providers, <a href="https://github.com/linux-rdma/rdma-core/blob/master/libibverbs/dynamic_driver.c">dlopening the driver</a> named in its config. Two instances, two consumers, zero contact: a hidden copy and a public copy have nothing to fight over. Every binary on that side of the migration worked.</p>
+<p>Then a binary migrated to link groups, and the bundled verbs changed posture. Carved into a link group, libibverbs stopped being a localized region of a blob and became a genuine shared library whose symbols were exported, default visibility, into the process’s global dynamic scope.</p>
+<p>The system copy’s names stayed out of the global scope because it was loaded with <code>RTLD_LOCAL</code>. That did not stop its provider from resolving an import against a definition already in the global scope.</p>
+<p>Why did <code>dlopen</code> load another copy when the process already contained a verbs stack? Because the loader reuses libraries by <em>name</em>, not by contents. <code>dlopen("libibverbs.so.1")</code> first walks the objects already loaded, comparing the request against each one’s names and <code>SONAME</code> (<a href="https://github.com/bminor/glibc/blob/master/elf/dl-load.c">glibc’s <code>_dl_lookup_map</code></a>), and maps a new file only when nothing answers. Had the bundled copy been shipped as a standalone <code>libibverbs.so.1</code>, it would have answered: NCCL’s <code>dlopen</code> would have received the bundled copy, one instance, no split, no bug. But the bundled copy’s symbols lived inside a link-group DSO carrying the group’s own name. Nothing in the process answered to <code>libibverbs.so.1</code>, so the loader mapped the system file, and the image now held two.</p>
+<p><strong>Copy A</strong> is bundled with the application and exported into the global scope. The in-house library links to it. <strong>Copy B</strong> is the system copy, loaded with <code>RTLD_LOCAL</code>, which NCCL reaches through its handle. Both providers register into A.</p>
+<figure class="frame diagram">
+  <span class="frame-title">fig. 3 · the two rails: every registration ran left, NCCL read right</span>
+  <div class="diagram-body">
+    <svg viewBox="0 0 720 410" role="img" aria-label="Diagram of the incident topology: two live copies of libibverbs — the bundled copy A exported from a link group, and the system copy B dlopened RTLD_LOCAL. Both mlx5 provider constructors' registration imports resolve through the global scope into copy A's registry, including the system provider's, which is captured. NCCL is pinned by handle-scoped lookup to copy B, whose registry stays empty, so it finds zero devices, while the in-house library reads copy A and sees both.">
+      <defs>
+        <marker id="p2f3w" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <path d="M 0 0 L 10 5 L 0 10 z" fill="var(--ldr)"/>
+        </marker>
+        <marker id="p2f3a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <path d="M 0 0 L 10 5 L 0 10 z" fill="var(--accent)"/>
+        </marker>
+        <marker id="p2f3r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <path d="M 0 0 L 10 5 L 0 10 z" fill="var(--sec)"/>
+        </marker>
+        <marker id="p2f3s" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <path d="M 0 0 L 10 5 L 0 10 z" fill="var(--seg)"/>
+        </marker>
+      </defs>
+      <g font-family="var(--font-mono)" font-size="11">
+        <!-- copy A -->
+        <rect x="28" y="36" width="320" height="118" fill="var(--sec)" opacity="0.07"/>
+        <rect x="28" y="36" width="320" height="118" fill="none" stroke="var(--sec)" stroke-width="1.5"/>
+        <text x="44" y="58" fill="var(--sec)">bundled libibverbs — copy A</text>
+        <text x="44" y="74" font-size="10" fill="var(--muted)">link group: exported into the global scope</text>
+        <rect x="46" y="88" width="284" height="52" fill="none" stroke="var(--muted)" stroke-dasharray="3 3"/>
+        <text x="58" y="109" fill="var(--sec)">driver registry</text>
+        <text x="58" y="128" font-size="10" fill="var(--ldr)">mlx5 registered — every write landed here</text>
+        <!-- copy B -->
+        <rect x="392" y="36" width="300" height="118" fill="var(--seg)" opacity="0.07"/>
+        <rect x="392" y="36" width="300" height="118" fill="none" stroke="var(--seg)" stroke-width="1.5"/>
+        <text x="408" y="58" fill="var(--seg)">system libibverbs — copy B</text>
+        <text x="408" y="74" font-size="10" fill="var(--muted)">dlopen'd RTLD_LOCAL: names stay private</text>
+        <rect x="410" y="88" width="264" height="52" fill="none" stroke="var(--muted)" stroke-dasharray="3 3"/>
+        <text x="422" y="109" fill="var(--seg)">driver registry</text>
+        <text x="422" y="128" font-size="10" fill="var(--muted)">empty — no constructor could reach it</text>
+        <!-- actors -->
+        <rect x="24" y="300" width="152" height="56" fill="var(--sec)" opacity="0.14"/>
+        <rect x="24" y="300" width="152" height="56" fill="none" stroke="var(--sec)" stroke-width="1.5"/>
+        <text x="36" y="321" fill="var(--sec)">in-house lib</text>
+        <text x="36" y="338" font-size="10" fill="var(--muted)">linked to copy A</text>
+        <rect x="198" y="300" width="152" height="56" fill="var(--ldr)" opacity="0.14"/>
+        <rect x="198" y="300" width="152" height="56" fill="none" stroke="var(--ldr)" stroke-width="1.5"/>
+        <text x="210" y="321" fill="var(--ldr)">bundled mlx5 ctor</text>
+        <text x="210" y="338" font-size="10" fill="var(--muted)">verbs_register_…_&lt;N&gt;</text>
+        <rect x="372" y="300" width="152" height="56" fill="var(--ldr)" opacity="0.14"/>
+        <rect x="372" y="300" width="152" height="56" fill="none" stroke="var(--ldr)" stroke-width="1.5"/>
+        <text x="384" y="321" fill="var(--ldr)">system mlx5 ctor</text>
+        <text x="384" y="338" font-size="10" fill="var(--muted)">dlopened by copy B</text>
+        <rect x="546" y="300" width="150" height="56" fill="var(--seg)" opacity="0.14"/>
+        <rect x="546" y="300" width="150" height="56" fill="none" stroke="var(--seg)" stroke-width="1.5"/>
+        <text x="558" y="321" fill="var(--seg)">NCCL</text>
+        <text x="558" y="338" font-size="10" fill="var(--muted)">pinned to B's handle</text>
+      </g>
+      <g stroke-width="1.5" fill="none">
+        <path d="M 100 296 L 100 158" stroke="var(--sec)" marker-end="url(#p2f3r)"/>
+        <path d="M 274 296 L 274 158" stroke="var(--ldr)" marker-end="url(#p2f3w)"/>
+        <path d="M 448 296 C 448 230, 330 220, 322 158" stroke="var(--accent)" marker-end="url(#p2f3a)"/>
+        <path d="M 621 296 L 621 158" stroke="var(--seg)" marker-end="url(#p2f3s)"/>
+      </g>
+      <g font-family="var(--font-display)" font-size="10">
+        <text x="108" y="248" fill="var(--sec)">reads A — 2 devices ✓</text>
+        <text x="282" y="212" fill="var(--ldr)">registers</text>
+        <text x="440" y="252" fill="var(--accent)">captured — global scope first</text>
+        <text x="613" y="212" text-anchor="end" fill="var(--seg)">reads B — 0 devices</text>
+      </g>
+      <text x="360" y="394" text-anchor="middle" font-family="var(--font-display)" font-size="11" fill="var(--accent)">the import binds by scope, not by caller: order doesn't matter, so it failed the same way every time</text>
+    </svg>
+    <p class="legend">
+      <span><span class="k" style="background:var(--sec)"></span>copy A: bundled, exported</span>
+      <span><span class="k" style="background:var(--seg)"></span>copy B: system, private</span>
+      <span><span class="k" style="background:var(--ldr)"></span>registration writes</span>
+      <span><span class="k" style="background:var(--accent)"></span>the captured import</span>
+    </p>
+  </div>
+</figure>
+<p>The system provider’s registration call resolved to bundled copy A, even though system libibverbs was loaded beside the provider. The following lookups explain how that happened.</p>
+<p>Neither consumer was ever confused about which instance it was calling. NCCL takes its entry points by <code>dlvsym</code> on its own handle, a lookup that sees only that handle’s little world, so the pointers NCCL held were pinned to copy B, unreachable by interposition, by construction. The pinning covers the pointers NCCL holds, not the copy itself: copy B’s own outward references still resolve like anyone else’s, and that is about to matter. The in-house library was equally settled the other way: its verbs references resolved through the global scope to copy A, the only definition on offer there. The remaining reference is the provider’s call to register its driver.</p>
+<p>That reference lives in how rdma-core keeps its books. Every instance of libibverbs carries its own file-static state: the device list <code>ibv_get_device_list()</code> hands back lives in <a href="https://github.com/linux-rdma/rdma-core/blob/master/libibverbs/device.c">a static inside <code>device.c</code></a>, and the driver registry it is built from is <a href="https://github.com/linux-rdma/rdma-core/blob/master/libibverbs/init.c">a static <code>driver_list</code> inside <code>init.c</code></a>. And rdma-core’s <a href="https://github.com/linux-rdma/rdma-core/blob/master/libibverbs/libibverbs.map.in">own version script</a> marks the machinery around them local, so each instance’s discovery is welded to its own tables at link time.</p>
+<p>Providers are not handed over; they announce themselves: <a href="https://github.com/linux-rdma/rdma-core/blob/master/providers/mlx5/mlx5.c">libmlx5</a> runs an ELF constructor, the <a href="https://github.com/linux-rdma/rdma-core/blob/master/libibverbs/driver.h"><code>PROVIDER_DRIVER</code> macro</a>, that calls <code>verbs_register_driver_&lt;N&gt;()</code> (rdma-core bakes its private-ABI number into the symbol name itself) to append the mlx5 driver to a registry. But <em>which</em> registry is not the loading instance’s choice to make.</p>
+<p>And ELF binds that call by lookup scope, not by which library loaded the caller. The constructor’s call is a plain extern function call, not a function pointer, not a <code>dlsym</code>: an undefined import that the dynamic linker resolves against the global scope <em>first</em> and the dlopen’s own dependency scope second. The provider’s <code>DT_NEEDED</code> on <code>libibverbs.so.1</code> decides what gets loaded beside it (<a href="/blog/ELF-Linking-101/#32-dependency-discovery">Part 1’s dependency-discovery step</a>), not who wins the lookup. And <code>RTLD_DEEPBIND</code>, the one switch that flips the order, is nowhere in this stack. The global scope now offered copy A’s exported definition.</p>
+<p>So every registration in the process (the bundled provider’s, the system provider’s that copy B dlopened for NCCL, whichever fired first) resolved to copy A and filled <em>copy A’s</em> registry. Interposition, doing exactly what Part 1 promised, to the one call that crossed the boundary. Copy B, the instance NCCL was pinned to, sitting right there as the provider’s own <code>DT_NEEDED</code> dependency, kept a registry that no constructor could ever reach.</p>
+<p>Discovery then walks sysfs and matches what the kernel reports against its <em>own</em> instance’s registry, and a device that matches no registered driver is silently dropped from the result (the warning that would have named the problem hides behind an <code>IBV_SHOW_WARNINGS</code> environment variable).</p>
+<p>Run the two consumers side by side. The in-house library reads copy A: the registrations landed there, every device matches, MTIA trains. NCCL reads copy B: registry empty, every device the kernel reported matches no driver, zero devices. <code>No IB devices found</code>, from the fleet’s most trusted RDMA consumer, on a machine where the library that had smuggled the second copy in could see them all.</p>
+<p>Note what the mechanism does <em>not</em> depend on: load order among the consumers. Copy A’s exports entered the global scope at startup (<code>DT_NEEDED</code> wiring, in place before either consumer moved), so whichever consumer initializes first, the registration import binds by scope, not by caller. That is why every binary was consistent about failing, every time.</p>
+<p>(The stability is a property of this startup topology, mind. A second copy arriving <em>late</em>, by an <code>RTLD_GLOBAL</code> dlopen mid-run, would not rebind references already resolved. Here there was nothing to rebind: the scope was set before the first constructor fired.)</p>
+<p>This explains why binaries from the same torch commit behaved differently. Omnibus kept the bundled copy hidden. Link groups exported it, allowing it to capture the provider registrations. Section 7 returns to the separate local scopes as Route B.</p>
+<p>I’ll call this <strong>split-state linking</strong>: two live copies of one library’s state in a process, with references divided between them.</p>
+<p>The topology did the capturing; on top of it, two conditions specific to rdma-core still had to hold for the collision to land at all: the copies must agree on rdma-core’s private ABI number (it is baked into the registration symbol’s name), and symbol versioning must not block the cross-copy match (it does not, for reasons glibc’s own source comments on). <a href="#appendix-b-two-preconditions-for-the-capture">Appendix B</a> walks both.</p>
+<h2 id="4-reproducing-it">4. Reproducing it</h2>
+<p>The two reproducers need no special hardware. The first rebuilds section 3’s binding topology directly and watches the registration get captured. The second strips the mechanism down to a model and builds the split six ways, to pin down exactly which ingredients produce it.</p>
+<h3 id="the-production-topology-reproduced">The production topology, reproduced</h3>
+<p>The first lab, <a href="https://github.com/dshah133/howtf-examples/tree/main/demo/rdma-symbol-collision/scope-capture"><code>scope-capture/</code></a> in the repo, restages the incident’s own door: the split from scope alone, no self-binding flag, no copy in the executable. Three shared libraries, all default visibility:</p>
+<ul>
+<li><code>libbundle.so</code> is copy A, a <code>DT_NEEDED</code> dependency of the app, so its <code>register_driver</code> sits in the global scope from startup.</li>
+<li><code>libregistryB.so.1</code> is copy B, the system libibverbs, <code>dlopen</code>ed <code>RTLD_LOCAL</code> so its names stay private, reached only through its own handle.</li>
+<li><code>libproviderB.so</code> is the provider. Its <code>DT_NEEDED</code> is copy B, and its constructor calls <code>register_driver</code> as a plain extern import.</li>
+</ul>
+<p>That constructor call is the whole incident in one line. It is an undefined import, so the loader resolves it against the global scope first and the provider’s own dependency group second. Copy A is global; copy B is only in the local group. The registration lands in copy A, captured, even though copy B is the provider’s own dependency sitting right beside it. <code>LD_DEBUG=bindings</code> says so directly:</p>
+<div class="expressive-code"><figure class="frame has-title"><figcaption class="header"><span class="title">make trace: the provider's registration, captured by the global scope</span></figcaption><pre data-language="text"><code><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">binding file libproviderB.so to libbundle.so: normal symbol `register_driver' [VERB_1.0]</span></div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">binding file libregistryB.so.1 to libregistryB.so.1: normal symbol `get_device_list' [VERB_1.0]</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="binding file libproviderB.so to libbundle.so: normal symbol &#x60;register_driver&#x27; [VERB_1.0]binding file libregistryB.so.1 to libregistryB.so.1: normal symbol &#x60;get_device_list&#x27; [VERB_1.0]"><div></div></button></div></figure></div>
+<p>The provider binds <code>register_driver</code> to libbundle, copy A. Copy B answers only its own <code>get_device_list</code>. Then each consumer reads where it was always going to: the in-house side, linked to copy A, sees the device; NCCL, by <code>dlvsym</code> on copy B’s handle, reads copy B’s empty registry.</p>
+<div class="expressive-code"><figure class="frame has-title"><figcaption class="header"><span class="title">make bug: register writes copy A, dlvsym reads copy B</span></figcaption><pre data-language="text"><code><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">[bundle / copy A] register_driver(mlx5_from_providerB) -&gt; registry A @0x73da35e88040 now holds 1 device(s)</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">    </span></span><span style="--0:#ebdbb2;--1:#3c3836">in-house consumer sees 1 device(s)   [OK -- reads the copy the registration landed in]</span></div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">[registryB / copy B] get_device_list  &lt;- registry B @0x73da35e83060 holds 0 device(s)</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">    </span></span><span style="--0:#ebdbb2;--1:#3c3836">NCCL consumer sees 0 device(s)   *** No IB devices found -- the registration went to the OTHER copy ***</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="[bundle / copy A] register_driver(mlx5_from_providerB) -> registry A @0x73da35e88040 now holds 1 device(s)    in-house consumer sees 1 device(s)   [OK -- reads the copy the registration landed in][registryB / copy B] get_device_list  <- registry B @0x73da35e83060 holds 0 device(s)    NCCL consumer sees 0 device(s)   *** No IB devices found -- the registration went to the OTHER copy ***"><div></div></button></div></figure></div>
+<p>Two registry addresses, the write on one and the read on the other, no self-binding flag anywhere in the build. <code>make fixed</code> confirms the mechanism from the far side: localize copy A’s <code>register_driver</code> so it leaves the global scope, and the provider’s import falls through to copy B. Registration and discovery reunite there, and NCCL sees the device. That is also the lesson section 6’s naive visibility fix misses: the copy you hide has to be the one wrongly winning the global lookup, the bundled copy A, not the system copy B.</p>
+<h3 id="the-trigger-isolated">The trigger, isolated</h3>
+<p>The scope-capture lab reproduces the exact door but fixes the topology. To map the boundary, when a split happens and when it doesn’t, the second lab strips out the hardware and the scope machinery and models the mechanism directly: a small “verbs” library present in two copies (one static in the executable, one shared), a collective that performs discovery, and a couple of device names the library registers. Nothing links <code>libibverbs</code>. The point is the linker, not the hardware. <code>make matrix</code> builds the same scenario six ways and prints, for each, the address of the table the constructor wrote and the address of the table discovery read. Same address, no split. Different address, split. Whether a given build splits is a comparison of two hexadecimal numbers, not a matter of interpretation. (A second variant in the repo restages this split on real soft-RoCE (<code>rdma_rxe</code>) devices, through <code>ibv_open_device</code>, for anyone who wants the hardware path.)</p>
+<p>This lab reaches the split through the cleanest switch that produces it on demand, a self-binding flag, rather than the scope-capture lab’s dlopen scoping. Section 7 comes back to why that difference matters. Here is the splitting configuration’s actual output:</p>
+<div class="expressive-code"><figure class="frame is-terminal has-title"><figcaption class="header"><span class="title">make matrix: config B, the splitting build</span></figcaption><pre data-language="shellsession"><code><div class="ec-line"><div class="code"><span style="--0:#EBDBB2;--1:#3C3836">[constructor in copy=SHARED] registering rxe_train, rxe_store</span></div></div><div class="ec-line"><div class="code"><span style="--0:#EBDBB2;--1:#3C3836">[register -&gt; copy=SHARED table@0xffff90340028] now holds 2 device(s)</span></div></div><div class="ec-line"><div class="code"><span style="--0:#EBDBB2;--1:#3C3836">[get_list &lt;- copy=STATIC table@0xaaaad8f00018] this copy holds 0 device(s)</span></div></div><div class="ec-line"><div class="code"><span style="--0:#EBDBB2;--1:#3C3836">collective: discovered 0 device(s)   *** DEVICE NOT FOUND -- but the</span></div></div><div class="ec-line"><div class="code"><span style="--0:#EBDBB2;--1:#3C3836">constructor DID register devices, into the OTHER copy ***</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="[constructor in copy=SHARED] registering rxe_train, rxe_store[register -> copy=SHARED table@0xffff90340028] now holds 2 device(s)[get_list <- copy=STATIC table@0xaaaad8f00018] this copy holds 0 device(s)collective: discovered 0 device(s)   *** DEVICE NOT FOUND -- but theconstructor DID register devices, into the OTHER copy ***"><div></div></button></div></figure></div>
+<p>The constructor registered both devices. Discovery found zero. Different addresses, different copies. That is the production failure’s shape, drawn small (the reproducer’s simplified topology, not the production one: here the second copy is statically linked into the executable, where the incident’s arrived by dlopen):</p>
+<figure class="frame diagram">
+  <span class="frame-title">fig. 4 · the reproducer, simplified: the constructor filled one copy, discovery read the other</span>
+  <div class="diagram-body">
+    <svg viewBox="0 0 720 350" role="img" aria-label="Diagram: the application binary holds a static copy of the device table which stays empty, while the shared verbs library built with -Bsymbolic-functions holds its own copy which the constructor fills with two devices; the collective library's discovery call binds across the interposition boundary to the empty executable copy">
+      <defs>
+        <marker id="p2f1w" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <path d="M 0 0 L 10 5 L 0 10 z" fill="var(--ldr)"/>
+        </marker>
+        <marker id="p2f1r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <path d="M 0 0 L 10 5 L 0 10 z" fill="var(--sec)"/>
+        </marker>
+      </defs>
+      <g font-family="var(--font-mono)" font-size="11">
+        <!-- executable side -->
+        <rect x="28" y="40" width="306" height="128" fill="var(--sec)" opacity="0.07"/>
+        <rect x="28" y="40" width="306" height="128" fill="none" stroke="var(--sec)" stroke-width="1.5"/>
+        <text x="44" y="62" fill="var(--sec)">the application binary</text>
+        <text x="44" y="78" font-size="10" fill="var(--muted)">verbs stack statically linked in</text>
+        <rect x="46" y="92" width="270" height="60" fill="none" stroke="var(--muted)" stroke-dasharray="3 3"/>
+        <text x="58" y="115" fill="var(--sec)">vx_devices[] — the exe's copy</text>
+        <text x="58" y="137" font-size="10" fill="var(--muted)">0 devices — nobody wrote here</text>
+        <!-- shared library side -->
+        <rect x="386" y="40" width="306" height="128" fill="var(--seg)" opacity="0.07"/>
+        <rect x="386" y="40" width="306" height="128" fill="none" stroke="var(--seg)" stroke-width="1.5"/>
+        <text x="402" y="62" fill="var(--seg)">libverbs_shared.so</text>
+        <text x="402" y="78" font-size="10" fill="var(--muted)">built -Bsymbolic-functions: self-binding</text>
+        <rect x="404" y="92" width="270" height="60" fill="none" stroke="var(--muted)" stroke-dasharray="3 3"/>
+        <text x="416" y="115" fill="var(--seg)">vx_devices[] — the .so's copy</text>
+        <text x="416" y="137" font-size="10" fill="var(--ldr)">rxe_train, rxe_store — 2 devices ✓</text>
+        <!-- reader -->
+        <rect x="60" y="222" width="230" height="52" fill="var(--sec)" opacity="0.14"/>
+        <rect x="60" y="222" width="230" height="52" fill="none" stroke="var(--sec)" stroke-width="1.5"/>
+        <text x="76" y="243" fill="var(--sec)">libcollective.so</text>
+        <text x="76" y="260" font-size="10" fill="var(--muted)">vx_get_device_list()</text>
+        <!-- writer -->
+        <rect x="430" y="222" width="230" height="52" fill="var(--ldr)" opacity="0.14"/>
+        <rect x="430" y="222" width="230" height="52" fill="none" stroke="var(--ldr)" stroke-width="1.5"/>
+        <text x="446" y="243" fill="var(--ldr)">the verbs constructor</text>
+        <text x="446" y="260" font-size="10" fill="var(--muted)">runs at load, registers devices</text>
+      </g>
+      <g stroke-width="1.5" fill="none">
+        <path d="M 175 218 L 175 158" stroke="var(--sec)" marker-end="url(#p2f1r)"/>
+        <path d="M 545 218 L 545 158" stroke="var(--ldr)" marker-end="url(#p2f1w)"/>
+      </g>
+      <g font-family="var(--font-display)" font-size="10">
+        <text x="187" y="186" fill="var(--sec)">reads the exe's copy</text>
+        <text x="187" y="200" fill="var(--sec)">— empty</text>
+        <text x="557" y="192" fill="var(--ldr)">writes the .so's copy</text>
+      </g>
+      <line x1="360" y1="34" x2="360" y2="296" stroke="var(--accent)" stroke-width="1.4" stroke-dasharray="5 5"/>
+      <text x="360" y="330" text-anchor="middle" font-family="var(--font-display)" font-size="11" fill="var(--accent)">the interposition boundary: discovery bound left, the constructor ran right</text>
+    </svg>
+    <p class="legend">
+      <span><span class="k" style="background:var(--sec)"></span>the exe's copy (read)</span>
+      <span><span class="k" style="background:var(--seg)"></span>the .so's copy</span>
+      <span><span class="k" style="background:var(--ldr)"></span>constructor writes</span>
+    </p>
+  </div>
+</figure>
+<p>The matrix pins down exactly when this happens and, just as important, when it doesn’t. Config <strong>A</strong>, the default build with no special flags, concedes the obvious objection first: no split. The shared library’s own constructor is interposed onto the executable’s copy, so everyone agrees on one winner. Config <strong>B</strong> builds the shared library with <code>-Bsymbolic-functions</code>: split, the constructor writes the .so’s copy while discovery reads the executable’s, and the collective reports “device not found.” Config <strong>C</strong>, protected visibility on the library’s internals, is an equivalent self-binding trigger: split again. The remaining rows probe the edges (hidden visibility, and two data-symbol variants where copy relocation rescues one case); <a href="#appendix-c-the-reproducers-edge-rows-hidden-visibility-and-copy-relocation">Appendix C</a> walks them.</p>
+<figure class="frame diagram">
+  <span class="frame-title">fig. 5 · the reproducer's gate: a split by this route needs all three conditions at once</span>
+  <div class="diagram-body">
+    <svg viewBox="0 0 720 330" role="img" aria-label="Truth-table diagram of the six reproducer configurations: only the rows where a duplicate copy, a self-binding shared library, and an interposing executable are all present produce a split; the default build and the copy-relocated data build do not">
+      <text x="360" y="26" text-anchor="middle" font-family="var(--font-display)" font-size="12" fill="var(--text)">SPLIT = duplicate copy AND self-binding .so AND interposing exe</text>
+      <g font-family="var(--font-display)" font-size="10" fill="var(--muted)" text-anchor="middle">
+        <text x="300" y="56">duplicate</text>
+        <text x="390" y="56">self-binds</text>
+        <text x="480" y="56">interposes</text>
+        <text x="600" y="56">result</text>
+      </g>
+      <line x1="30" y1="66" x2="690" y2="66" stroke="var(--border)"/>
+      <g font-family="var(--font-mono)" font-size="11" fill="var(--text)">
+        <text x="36" y="92">A — default build</text>
+        <text x="36" y="130">B — -Bsymbolic-functions</text>
+        <text x="36" y="168">C — protected visibility</text>
+        <text x="36" y="206">C′ — hidden visibility</text>
+        <text x="36" y="244">D1 — data: static in .so</text>
+        <text x="36" y="282">D2 — data: global on both</text>
+      </g>
+      <!-- condition cells: filled amber = condition present, hollow = absent -->
+      <g>
+        <!-- A: yes / no / yes -->
+        <rect x="294" y="82" width="12" height="12" fill="var(--sec)"/>
+        <rect x="384" y="82" width="12" height="12" fill="none" stroke="var(--muted)"/>
+        <rect x="474" y="82" width="12" height="12" fill="var(--sec)"/>
+        <!-- B: yes / yes / yes -->
+        <rect x="294" y="120" width="12" height="12" fill="var(--sec)"/>
+        <rect x="384" y="120" width="12" height="12" fill="var(--sec)"/>
+        <rect x="474" y="120" width="12" height="12" fill="var(--sec)"/>
+        <!-- C: yes / yes / yes -->
+        <rect x="294" y="158" width="12" height="12" fill="var(--sec)"/>
+        <rect x="384" y="158" width="12" height="12" fill="var(--sec)"/>
+        <rect x="474" y="158" width="12" height="12" fill="var(--sec)"/>
+        <!-- C': yes / yes / n.a. -->
+        <rect x="294" y="196" width="12" height="12" fill="var(--sec)"/>
+        <rect x="384" y="196" width="12" height="12" fill="var(--sec)"/>
+        <text x="480" y="206" text-anchor="middle" font-family="var(--font-mono)" font-size="11" fill="var(--muted)">—</text>
+        <!-- D1: yes / yes / yes -->
+        <rect x="294" y="234" width="12" height="12" fill="var(--sec)"/>
+        <rect x="384" y="234" width="12" height="12" fill="var(--sec)"/>
+        <rect x="474" y="234" width="12" height="12" fill="var(--sec)"/>
+        <!-- D2: yes / no / yes -->
+        <rect x="294" y="272" width="12" height="12" fill="var(--sec)"/>
+        <rect x="384" y="272" width="12" height="12" fill="none" stroke="var(--muted)"/>
+        <rect x="474" y="272" width="12" height="12" fill="var(--sec)"/>
+      </g>
+      <g font-family="var(--font-mono)" font-size="11">
+        <text x="552" y="92" fill="var(--ldr)">no split</text>
+        <rect x="545" y="116" width="60" height="20" fill="var(--accent)" opacity="0.18"/>
+        <rect x="545" y="116" width="60" height="20" fill="none" stroke="var(--accent)"/>
+        <text x="575" y="130" text-anchor="middle" fill="var(--accent)">SPLIT</text>
+        <rect x="545" y="154" width="60" height="20" fill="var(--accent)" opacity="0.18"/>
+        <rect x="545" y="154" width="60" height="20" fill="none" stroke="var(--accent)"/>
+        <text x="575" y="168" text-anchor="middle" fill="var(--accent)">SPLIT</text>
+        <text x="552" y="206" font-size="10" fill="var(--muted)">.so never loads*</text>
+        <rect x="545" y="230" width="60" height="20" fill="var(--accent)" opacity="0.18"/>
+        <rect x="545" y="230" width="60" height="20" fill="none" stroke="var(--accent)"/>
+        <text x="575" y="244" text-anchor="middle" fill="var(--accent)">SPLIT</text>
+        <text x="552" y="282" fill="var(--ldr)">no split†</text>
+      </g>
+      <g font-family="var(--font-display)" font-size="10" fill="var(--muted)">
+        <text x="36" y="308">* C′ — --as-needed drops the unreferenced .so; the constructor never runs (a different failure)</text>
+        <text x="36" y="322">† D2 — copy relocation unifies every reference onto the executable's copy</text>
+      </g>
+    </svg>
+    <p class="legend">
+      <span><span class="k" style="background:var(--sec)"></span>condition present</span>
+      <span><span class="k" style="background:var(--accent)"></span>split: two live copies</span>
+      <span><span class="k" style="background:var(--ldr)"></span>no split</span>
+    </p>
+  </div>
+</figure>
+<p>So duplicate copies alone are not the bug; you need the self-binding trigger on top. And that trigger is not exotic: <code>-Bsymbolic-functions</code> is used by some build systems to cut binding overhead and symbol preemption, with one nasty property. Unlike full <code>-Bsymbolic</code>, which sets a <code>DF_SYMBOLIC</code> flag in the output, <code>-Bsymbolic-functions</code> leaves <em>no explicit marker in the binary</em>. No flag, no dynamic tag. The linker simply resolves the internal calls and moves on. What remains is an absence, the relocations those calls no longer need, and you cannot grep a .so for an absence. (Section 7’s scanner learns to read exactly that residue.) The dangerous shape is a <em>function</em> (or state reached through one) in a <em>self-binding</em> library.</p>
+<p>The reproducer also demonstrates the part that made the production incident so disorienting. Build the application twice from byte-identical source, once with the redundant static copy on the link line and once without:</p>
+<div class="expressive-code"><figure class="frame is-terminal has-title"><figcaption class="header"><span class="title">same source, two link lines</span></figcaption><pre data-language="shellsession"><code><div class="ec-line"><div class="code"><span style="--0:#EBDBB2;--1:#3C3836">### app_with_static    (redundant static copy linked):</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#EBDBB2;--1:#3C3836">  </span></span><span style="--0:#EBDBB2;--1:#3C3836">collective: discovered 0 device(s)   *** DEVICE NOT FOUND ***</span></div></div><div class="ec-line"><div class="code"><span style="--0:#EBDBB2;--1:#3C3836">### app_without_static (single copy):</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#EBDBB2;--1:#3C3836">  </span></span><span style="--0:#EBDBB2;--1:#3C3836">collective: discovered 2 device(s)</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="collective: discovered 0 device(s)   *** DEVICE NOT FOUND ***  collective: discovered 2 device(s)"><div></div></button></div></figure></div>
+<p>Same source, opposite behavior, decided entirely by link composition. That pair echoes the omnibus-to-link-groups migration: a different trigger, the same phenotype. In a fleet where composition varies per application, it is precisely “some binaries fine, some not, same commit.”</p>
+<p>Toolchain, for the record: gcc 13.3.0, binutils 2.42, Ubuntu 24.04, kernel 6.17-aws for the soft-RoCE variant; reproduced on both aarch64 and x86_64, and re-validated on a clean EC2 instance from the scripts alone, fresh RDMA GUIDs and all. The repo is at <a href="https://github.com/dshah133/howtf-examples/tree/main/demo/rdma-symbol-collision">the reproducer repo</a>.</p>
+<h2 id="5-why-nothing-warned">5. Why nothing warned</h2>
+<p>The uncomfortable part is that every component behaved exactly to spec. The ELF gABI forbids multiple <code>STB_GLOBAL</code> definitions only among the objects that <em>enter a link</em>, and a shared library’s definition never enters the executable’s link. (Part 1’s build-time flashback showed this from the other side: <a href="/blog/ELF-Linking-101/#step-3-synthesis-plt--got">the linker consulted <code>libmath.so</code> only to verify the symbol existed and record <code>DT_NEEDED</code></a>. It never took the code.) The GNU ld manual describes archive members being pulled lazily, left to right, once. lld’s documentation states the situation without alarm: two links can “both succeed but they have selected different objects from different archives that both define the same symbols.” C’s one-external-definition rule (§6.9) carries no required diagnostic and no COMDAT machinery to enforce it here; nothing even checks that the two definitions are the same code.</p>
+<p>So no diagnostic fires by default, and the opt-in diagnostics that exist each miss this class. <code>--warn-backrefs</code> catches order-dependent archive resolution, not cross-boundary duplication. gold’s <code>--detect-odr-violations</code> is scoped to C++ mangled names and weak definitions, and needs debug info. <code>-z muldefs</code> governs duplicates <em>within</em> a link, and this pair never shares one.</p>
+<p>People have run into this before, of course. Sergei Trofimovich wrote up a shared-library collision breaking real programs and landed on the same verdict, that the toolchain does not help much here. What has been missing is the recognition that these one-off war stories are a single failure class with a describable trigger.</p>
+<p>The program can keep running with different callers reading different state, so a crash report may never expose the split.</p>
+<h2 id="6-fixes-the-folklore-one-that-fails-and-the-ones-that-work">6. Fixes: the folklore one that fails, and the ones that work</h2>
+<p>The instinct, once you know two copies of a symbol are colliding, is to reach for visibility: rebuild the shared library with <code>-fvisibility=hidden</code>, or slap a <code>local: *</code> version script on it, and the duplicate should stop being exported. It does not fix this. Verified against the reproducer, both leave the split fully in place:</p>
+<div class="expressive-code"><figure class="frame is-terminal has-title"><figcaption class="header"><span class="title">the fix ladder: naive rungs</span></figcaption><pre data-language="shellsession"><code><div class="ec-line"><div class="code"><span style="--0:#EBDBB2;--1:#3C3836">NAIVE FIXES THAT DO NOT WORK:</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#EBDBB2;--1:#3C3836">  </span></span><span style="--0:#EBDBB2;--1:#3C3836">nofix-visibility     :   collective: discovered 0 device(s)   *** DEVICE NOT FOUND ***</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#EBDBB2;--1:#3C3836">  </span></span><span style="--0:#EBDBB2;--1:#3C3836">nofix-version-script :   collective: discovered 0 device(s)   *** DEVICE NOT FOUND ***</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="NAIVE FIXES THAT DO NOT WORK:  nofix-visibility     :   collective: discovered 0 device(s)   *** DEVICE NOT FOUND ***  nofix-version-script :   collective: discovered 0 device(s)   *** DEVICE NOT FOUND ***"><div></div></button></div></figure></div>
+<p>They hide the wrong copy. Visibility controls what the shared library <em>exports</em>; it does nothing about the executable’s copy, which is the one discovery was binding to all along. (Hiding the library’s symbols can also get it dropped by <code>--as-needed</code> entirely, trading a split for a constructor that never runs.)</p>
+<p>What works, verified, is making the two copies stop being the same symbol, or stop being two:</p>
+<div class="expressive-code"><figure class="frame is-terminal has-title"><figcaption class="header"><span class="title">the fix ladder: rungs that hold</span></figcaption><pre data-language="shellsession"><code><div class="ec-line"><div class="code"><span style="--0:#EBDBB2;--1:#3C3836">FIXES THAT WORK:</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#EBDBB2;--1:#3C3836">  </span></span><span style="--0:#EBDBB2;--1:#3C3836">fix-drop-duplicate :   collective: discovered 2 device(s)</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#EBDBB2;--1:#3C3836">  </span></span><span style="--0:#EBDBB2;--1:#3C3836">fix-exclude-libs   :   collective: discovered 2 device(s)</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#EBDBB2;--1:#3C3836">  </span></span><span style="--0:#EBDBB2;--1:#3C3836">fix-prefix-rename  :   collective: discovered 2 device(s)</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="FIXES THAT WORK:  fix-drop-duplicate :   collective: discovered 2 device(s)  fix-exclude-libs   :   collective: discovered 2 device(s)  fix-prefix-rename  :   collective: discovered 2 device(s)"><div></div></button></div></figure></div>
+<p>These are not equal in durability. The root-cause fix is one canonical copy, so there is only ever one instance to bind to. Where two copies genuinely must coexist, make them different symbols outright with <code>objcopy --redefine-sym</code>, so they can never collide. And a narrower, link-local measure is to stop the executable exporting its static copy: <code>-Wl,--exclude-libs,libverbs_static.a</code>, naming the offending archive rather than <code>-Wl,--exclude-libs,ALL</code>, which hides every archive’s symbols and can suppress plugin or callback exports the process actually needs. The rename fix is not hypothetical. Meta’s public <a href="https://github.com/meta-pytorch/torchcomms">torchcomms repository</a> ships a <a href="https://github.com/meta-pytorch/torchcomms/blob/e01f9bf0b44b37e35425c2250e040fca328557af/rename_symbols.sh"><code>rename_symbols.sh</code></a> that prefixes every <code>nccl*</code> symbol, with a comment saying it exists to avoid conflicting with the OSS <code>nccl*</code> bundled with PyTorch.</p>
+<p>In the incident, both rungs got used, in the order SEV pressure dictates. The immediate mitigation was to make the in-house collective library opt-in: binaries that didn’t need MTIA stopped pulling the verbs stack into the composition at all, so nothing exported a second copy into the global scope. The provider’s registration import, with nothing left to capture it, fell through to the system libibverbs: registration and discovery reunited on the one copy NCCL was pinned to, and NCCL healed. The bug was defused by removing one of the two copies from most processes, not by fixing the collision.</p>
+<p>The principled fix came after: statically link libibverbs and libmlx5, one canonical copy for the image, kept out of the dynamic namespace. That is the posture the omnibus merge had been providing by accident, restored on purpose. In the fix ladder’s terms it removes the duplicate from the scope where the registration was being captured (the first rung’s spirit), shipped in production before the reproducer existed to validate it.</p>
+<h2 id="7-how-common-is-this-really">7. How common is this, really?</h2>
+<p>One of the layers the SEV dig descended through was Python native linking: how the interpreter <code>dlopen</code>s extension modules and the libraries bundled alongside them. That detour turns out not to be a detour at all, because the wheel ecosystem lives under the same pressure that built the incident and pushes back the opposite way. The monorepo <em>merges</em> (omnibus, link groups, one canonical copy per image) and breaks the day a canonical copy’s symbols escape into a scope that already holds the same names, the hazard Meta’s 2018 write-up warned about. The wheel ecosystem <em>vendors</em> (auditwheel grafts a private copy of every native dependency into each wheel) and breaks the day two of those private copies co-load and each runs its own state.</p>
+<p>The two worlds also differ in route, and the distinction organizes everything measured below, because split-state linking arrives by <em>two</em> routes, not one. <strong>Route A (interposition capture)</strong> is the reproducer’s shape: a duplicate strong symbol, a self-binding library, and an interposing module sharing one symbol scope. <strong>Route B (scope partition)</strong> needs neither self-binding nor interposition. If two modules are loaded into separate local scopes (<code>RTLD_LOCAL</code>, the default for every <code>dlopen</code>, which is <a href="/blog/ELF-Linking-101/#appendix-h-runtime-loading-dlopendlsym">how Python loads extension modules</a>) and each carries its own vendored copy of a library, then each side binds its own copy and runs its own state. Same disease, reached without any special flag at all. The incident stood with one foot in each route: Route A’s interposition did the capturing (the registration import, resolved through the global scope into the bundled copy), and Route B’s scope machinery did the isolating (the victim pinned by handle to an <code>RTLD_LOCAL</code> copy the capture could never fill).</p>
+<p>Measuring either route takes more than a duplicate-symbol lister, because the trigger leaves no marker in the binary (section 4) and the base rate of benign duplication is enormous: in a sweep of 788 stock system binaries, 468 had duplicate symbols somewhere in their closures, and not one was a split. So I built <code>symsplit</code>, a binding <em>simulator</em>: it models what <code>ld.so</code> actually does and flags a split only when two modules in one image would genuinely resolve the same name to different definitions. Against the reproducer matrix it flags exactly the splitting configuration and clears the rest. Against those 788 system binaries: zero flags (a quiet-corpus result rather than ground-truth validation; the corpus is presumed clean). <a href="#appendix-d-symsplit-a-binding-simulator-not-a-duplicate-lister">Appendix D</a> covers what it models, how it infers self-binding from a relocation absence, and where its limits lie.</p>
+<p>Pointed at the manylinux ML-wheel ecosystem, the picture that comes back is specific.</p>
+<p><strong>Route B is live in stock wheels.</strong> Import faiss, scikit-learn, and torch into one Python process and <code>/proc/self/maps</code> shows two distinct builds each of libgomp, libgfortran, and libquadmath: two OpenMP runtimes, two Fortran runtimes, each with its own global state, resident in one process. And this is not merely structural: trace an actual compute workload under <code>LD_DEBUG=bindings</code> and 206 duplicated compute symbols bind to two different definitions at once in the same process, almost all of them OpenBLAS kernels, with faiss’s statically embedded copy answering faiss’s calls while numpy’s libopenblas answers numpy’s (partitioned binding caught live, not a demonstrated wrong answer). The ecosystem half-knows this. It’s the “multiple OpenMP runtimes” problem, and Intel ships a runtime kill-switch for it, <code>KMP_DUPLICATE_LIB_OK</code>, silencing an error whose own text warns the duplication “can cause incorrect results.” The full survey numbers live in <a href="#appendix-e-the-wheel-survey-full-numbers">Appendix E</a>.</p>
+<p><strong>Route A’s exact trigger is absent from public wheels, which is itself the finding.</strong> <code>DF_SYMBOLIC</code> is set on zero of the 366 libraries examined, and <code>symsplit</code> predicts zero Route A splits across all eight co-load configurations tested. The trigger lives where the incident lived: inside monorepo native-link builds (Buck, Bazel, symbolic-binding hardening, omnibus-to-link-group migrations) that you cannot download from PyPI. That inaccessibility is a good part of why the class went undiagnosed for so long. But the ingredient that <em>promotes</em> Route A is one line away in software everyone runs: <code>import torch</code> executes <code>ctypes.CDLL("libtorch_global_deps.so", RTLD_GLOBAL)</code>, lifting torch’s OpenMP into the global scope. An <code>LD_DEBUG</code> probe shows the consequence directly: import faiss alone and its extension module’s OpenMP references bind faiss’s bundled libgomp; import torch first and every one of those traced references rebinds to torch’s copy instead. Which copy of a runtime your library gets is decided by Python import order.</p>
+<p>The survey found duplicate runtimes and partitioned bindings in the tested ML stacks, while <code>symsplit</code> predicted no Route A splits in the tested combinations. The incident’s build topology came from an internal monorepo build.</p>
+<p>The ecosystem has several ways of handling related problems. <code>KMP_DUPLICATE_LIB_OK</code> suppresses a runtime error. Auditwheel’s content-hashed sonames allow copies to coexist. Torchcomms renames symbols, and conda favors one copy per environment. These approaches act at different points in the loading and linking process.</p>
+<h2 id="8-what-should-change">8. What should change</h2>
+<p>The diagnostic nobody built already has a name in the record. A <code>--warn-interposition</code> warning was floated on the GCC mailing list in May 2021 and never implemented in ld or lld. The reason it stalled is documented too: Fangrui Song (MaskRay), lld’s maintainer, scoping the equivalent check, noted that the mechanics are easy but that “in the absence of an ignore list mechanism, this extension will not be useful”. Interposition is a load-bearing ELF feature, and the base rate of benign duplication is enormous.</p>
+<p>That missing ignore-list mechanism is exactly what <code>symsplit</code> is. The allowlist for intentional interposers (allocators, sanitizers), the weak/versioned/hidden/symtab-only filtering, the self-binding inference: all of it demonstrated against real binaries, silent across a 788-binary sweep of presumed-clean system binaries. The tool stands alone today; the question worth putting to the linker maintainers, and I intend to, is whether an opt-in, allowlist-first version of the check belongs in lld or ld proper.</p>
+<p>Until then, the checklist for anyone shipping large statically-or-mixed-linked binaries. If a dependency is built <code>-Bsymbolic</code> or <code>-Bsymbolic-functions</code>, and a strong C symbol it defines also exists anywhere else in your image, you have a latent split-state hazard (it fires when the duplicated symbol guards state and both copies end up live in the same scope), and no default tool will flag it. Scan for it. Prefer one canonical copy, or make the copies different symbols outright. For this failure, <code>No IB devices found</code> meant that registration had filled a different library instance from the one NCCL queried.</p>
+<hr>
+<p><em>Reproducer, scanner, and survey artifacts: <a href="https://github.com/dshah133/howtf-examples/tree/main/demo/rdma-symbol-collision">the reproducer repo</a> (scanner at <a href="https://github.com/dshah133/howtf-examples/tree/main/tools/symsplit"><code>tools/symsplit</code></a>). Everything quoted above (the scope-capture bindings, the address matrix, the fix ladder, the sweep, the wheel survey) is a captured artifact in the repo, rerunnable from scripts.</em></p>
+<h2 id="appendices">Appendices</h2>
+<p>The appendices contain the build details, complete results, and scanner limitations referenced above.</p>
+<h3 id="appendix-a-the-buck-machinery-omnibus-link-groups-and-the-2-gib-wall">Appendix A: The Buck machinery (omnibus, link groups, and the 2 GiB wall)</h3>
+<p>Section 1 compressed the build story into one contrast: omnibus hides, link groups publish. Here is the machinery behind both halves, all of it readable in public tooling.</p>
+<h4 id="1-omnibus-the-merge">1) Omnibus: the merge</h4>
+<p>A Python training program pulls in an enormous amount of native code (torch and everything under it), and not all of it can be statically compiled into one executable. Buck’s <a href="https://buck.build/javadoc/com/facebook/buck/cxx/Omnibus.html">omnibus</a> strategy does the next-best merge: statically link most of the native code “into a single giant shared library” (a <code>libomnibus.so</code>), leaving only the extensions Python imports directly as separate .so’s. You pay the full static-link cost once, at build time; at runtime the binary <code>dlopen</code>s roughly one big library instead of hundreds.</p>
+<p>The merge comes with a symbol discipline you can read in the open-source prelude. The omnibus body is linked behind a <a href="https://github.com/facebook/buck2/blob/main/prelude/cxx/omnibus.bzl">generated version script</a> whose <a href="https://github.com/facebook/buck2/blob/main/prelude/cxx/symbols.bzl">last line is <code>local: *;</code></a>, localizing every symbol merged into the blob except the exact set the Python-facing roots need.</p>
+<h4 id="2-the-2-gib-wall">2) The 2 GiB wall</h4>
+<p>On x86-64 a PC-relative reference reaches ±2 GiB (<code>R_X86_64_PC32</code> spans [-2³¹, 2³¹)), and a merged native library at training scale eventually outgrows it. The link fails with <code>relocation truncated to fit</code>. The medium and large PIC code models do exist on x86-64, but neither is a clean retrofit for an image this size: metadata like <code>.eh_frame</code> keeps 32-bit <code>R_X86_64_PC32</code> relocations even in <code>-mcmodel=large</code> output, prebuilt small-model objects carry the same limit, and large-model code costs size and speed. So the documented way out is the move <a href="https://maskray.me/blog/2023-05-14-relocation-overflow-and-code-models">MaskRay’s relocation-overflow survey</a> prescribes: “partition the large monolithic executable into the main executable and a few shared objects.”</p>
+<h4 id="3-link-groups-the-partition">3) Link groups: the partition</h4>
+<p>In buck2, that partitioning is <a href="https://github.com/facebook/buck2/blob/main/prelude/linking/link_groups_explained.md">link groups</a>: a <code>link_group_map</code> carves the binary’s native dependency graph into multiple shared libraries, each under the limit, with per-group control over what links statically and what dynamically. A link group is still a merge (each group statically links its members into one shared library), but its boundary symbols are exported: the <a href="https://github.com/facebook/buck2/blob/main/prelude/linking/link_groups_explained.md">same document</a> describes public nodes linked <code>--whole-archive</code> so all their symbols survive, and <code>--dynamic-list</code> entries feeding names into the main binary’s dynamic symbol table so the pieces can find each other at runtime.</p>
+<p>None of this machinery is gentle around torch. The public tracker has <a href="https://github.com/facebook/buck2/issues/62">buck2 #62</a>, libomnibus turning a symbol undefined that libtorch_cpu, libc10, and libtorch_python all keep weak.</p>
+<h3 id="appendix-b-two-preconditions-for-the-capture">Appendix B: Two preconditions for the capture</h3>
+<p>Section 3 asserted that two preconditions had to hold for the registration to be captured. Here they are, with the receipts.</p>
+<h4 id="1-the-copies-must-agree-on-rdma-cores-private-abi-number">1) The copies must agree on rdma-core’s private ABI number</h4>
+<p>The registration entry point is <code>verbs_register_driver_&lt;N&gt;</code>: rdma-core bakes its private-ABI number into the symbol name itself. Copies that disagree on the number define <em>different</em> symbols and cannot collide there at all. Same rdma-core lineage, same number: one name, two definitions, a collision waiting for a scope.</p>
+<h4 id="2-symbol-versioning-does-not-block-the-match">2) Symbol versioning does not block the match</h4>
+<p>The bundled definition had to be visible where the resolver looked, and symbol versioning (<a href="/blog/ELF-Linking-101/#71-version-glibc_234-not-found">the version contract Part 1 read out of <code>.gnu.version_r</code></a>) does not prevent that. glibc’s <a href="https://github.com/bminor/glibc/blob/master/elf/dl-lookup.c"><code>check_match</code></a> takes an exact version match; failing that, an unversioned definition still gets in through two doors. If the defining object carries no version table at all, the symbol is accepted outright. The comment there reads, of all things, “This can happen during symbol interposition.” And if it does carry one, a definition sitting at the global, unversioned index is kept as the fallback that wins when no exact match exists anywhere. What gets skipped is a definition under a <em>different</em> version tag. Same rdma-core lineage, same number, exported names: the capture follows.</p>
+<h3 id="appendix-c-the-reproducers-edge-rows-hidden-visibility-and-copy-relocation">Appendix C: The reproducer’s edge rows (hidden visibility and copy relocation)</h3>
+<p>The body kept the matrix’s headline rows: A (default, no split), B (<code>-Bsymbolic-functions</code>, split), C (protected visibility, split). The full matrix has three more rows, and each edge teaches something:</p>
+<table>
+<thead>
+<tr>
+<th>config</th>
+<th>what changed</th>
+<th>result</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>A</strong></td>
+<td>default build, no special flags</td>
+<td><strong>no split</strong>: same address; the shared library’s own constructor is interposed onto the executable’s copy, so everyone agrees</td>
+</tr>
+<tr>
+<td><strong>B</strong></td>
+<td>shared lib built <code>-Bsymbolic-functions</code></td>
+<td><strong>SPLIT</strong>: constructor writes the .so copy, discovery reads the exe copy; “device not found”</td>
+</tr>
+<tr>
+<td><strong>C</strong></td>
+<td>protected visibility on the lib’s internals</td>
+<td><strong>SPLIT</strong>: an equivalent self-binding trigger</td>
+</tr>
+<tr>
+<td><strong>C′</strong></td>
+<td>hidden visibility</td>
+<td>the DSO is dropped by <code>--as-needed</code>, so the constructor never runs at all (a different failure); force it to load and the split reappears</td>
+</tr>
+<tr>
+<td><strong>D1</strong></td>
+<td>the colliding thing is a <em>data</em> table, static in the .so, global in the exe</td>
+<td><strong>SPLIT</strong></td>
+</tr>
+<tr>
+<td><strong>D2</strong></td>
+<td>data table, global on both sides</td>
+<td><strong>no split</strong>: copy relocation quietly unifies everyone onto the executable’s copy</td>
+</tr>
+</tbody>
+</table>
+<p><strong>C′ (hidden visibility)</strong> is a reminder that “just hide the symbols” changes the failure rather than removing it: with nothing exported, <code>--as-needed</code> drops the unreferenced DSO from the link, and the constructor never runs at all. Force the DSO to load and the split reappears.</p>
+<p><strong>D2 (copy relocation)</strong> is the trap turned inside out. The “obvious” version of this bug, a duplicated plain data global, is the one the toolchain saved us from here, because copy relocation unified the copies: the executable gets its own copy of the data, and the shared library’s references are pointed at it. That rescue is itself configuration-dependent (it hinges on how the executable references the data, and flags like <code>-z nocopyreloc</code> switch it off), not a law. D1 shows the same data table splitting the moment the .so side’s copy is a file-static the rescue cannot reach.</p>
+<h3 id="appendix-d-symsplit-a-binding-simulator-not-a-duplicate-lister">Appendix D: symsplit (a binding simulator, not a duplicate lister)</h3>
+<p>The distinction is the whole tool. <code>nm | sort | uniq -d</code> answers “does a duplicate exist,” and on any real system it screams constantly about things that are fine: 468 of the 788 stock system binaries in the sweep had duplicate symbols somewhere in their closures, and not one was a split. bash defines its own <code>getenv</code> over libc’s, which is benign because libc keeps an interposable reference to the name and unifies onto bash’s copy. Thousands of weak libc aliases exist to be overridden. Versioned symbols with disjoint version sets can’t collide.</p>
+<p><code>symsplit</code> models what <code>ld.so</code> actually does instead: <code>.dynsym</code> versus <code>.symtab</code> visibility, scope order, symbol versioning, and per-library self-binding inferred from relocations. The inference reads the absence section 4 described: a library that retains an interposable <code>JUMP_SLOT</code> or <code>GLOB_DAT</code> reference to one of its own exports demonstrably did <em>not</em> self-bind; one with none probably did. It flags a split only when two modules in one image would genuinely resolve the same name to different definitions. When it fires, it says why:</p>
+<div class="expressive-code"><figure class="frame has-title"><figcaption class="header"><span class="title">symsplit: verdict on the splitting config</span></figcaption><pre data-language="text"><code><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">VERDICT  SEV     SYMBOL               WHY</span></div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">SPLIT    MEDIUM  vx_get_device_list   libverbs_shared.so is probably</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">  </span></span><span style="--0:#ebdbb2;--1:#3c3836">self-binding (no JUMP_SLOT/GLOB_DAT to any own export =</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">  </span></span><span style="--0:#ebdbb2;--1:#3c3836">-Bsymbolic-functions signature); its own copy answers its constructor</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">  </span></span><span style="--0:#ebdbb2;--1:#3c3836">calls, while libcollective.so's reference resolves to app_B's copy</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">  </span></span><span style="--0:#ebdbb2;--1:#3c3836">-&gt; two live copies diverge (split state)</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="VERDICT  SEV     SYMBOL               WHYSPLIT    MEDIUM  vx_get_device_list   libverbs_shared.so is probably  self-binding (no JUMP_SLOT/GLOB_DAT to any own export =  -Bsymbolic-functions signature); its own copy answers its constructor  calls, while libcollective.so&#x27;s reference resolves to app_B&#x27;s copy  -> two live copies diverge (split state)"><div></div></button></div></figure></div>
+<p>It is honest about its own limits, too. <code>-Bsymbolic-functions</code> can’t be proven from the ELF (a library with no self-references <em>looks</em> self-bound), so that inference carries a confidence label in the output. And dlopen scope is a runtime property the ELF doesn’t record, so Route B modeling takes the scope layout as input rather than pretending to know it.</p>
+<h3 id="appendix-e-the-wheel-survey-full-numbers">Appendix E: The wheel survey (full numbers)</h3>
+<p>The survey behind section 7’s headlines, all of it rerunnable from the scripts in <a href="https://github.com/dshah133/howtf-examples/tree/main/demo/rdma-symbol-collision">the reproducer repo</a>.</p>
+<h4 id="1-route-b-resident-duplicate-runtimes">1) Route B: resident duplicate runtimes</h4>
+<p>Import faiss, scikit-learn, and torch into one Python process and <code>/proc/self/maps</code> shows two distinct builds each of libgomp, libgfortran, and libquadmath. numpy plus scipy alone maps two libgfortran and two libquadmath.</p>
+<p>Tracing an actual compute workload (numpy matmul, torch matmul, a faiss index search) under <code>LD_DEBUG=bindings</code> shows 206 duplicated compute symbols binding to two different definitions at once in the same process, almost all of them OpenBLAS kernels, with faiss’s statically embedded copy answering faiss’s calls while numpy’s libopenblas answers numpy’s. Those kernels are code, not divergent state (partitioned binding caught live, not a demonstrated wrong answer), but the runtimes underneath them carry genuinely mutable state, thread pools and locks, and the same partition carries each side’s runtime state with it. That is the substance behind Intel’s <code>KMP_DUPLICATE_LIB_OK</code> kill-switch: the error it silences warns that duplicate OpenMP runtimes “can cause incorrect results.”</p>
+<h4 id="2-route-a-the-trigger-census">2) Route A: the trigger census</h4>
+<p><code>DF_SYMBOLIC</code> is set on zero of the 366 libraries examined across the surveyed wheels, and <code>symsplit</code> predicts zero Route A splits across all eight co-load configurations tested (combinations of numpy, scipy, torch, faiss, and scikit-learn imported together).</p>
+<h4 id="3-the-import-order-probe">3) The import-order probe</h4>
+<p>The ingredient that promotes Route A is observable directly. <code>import torch</code> executes <code>ctypes.CDLL("libtorch_global_deps.so", RTLD_GLOBAL)</code>, lifting torch’s OpenMP into the global scope. Under <code>LD_DEBUG=bindings</code>: import faiss alone and its extension module’s OpenMP references bind faiss’s bundled libgomp; import torch first and every one of those traced references rebinds to torch’s copy instead.</p>
+</div><div class="frame series-nav"><span class="frame-title">series · Linking &amp; Loading</span><span class="frame-tag">part 2 of 2</span><div class="series-nav-links"><a href="/series/linking-and-loading/">all parts</a><a href="/blog/ELF-Linking-101/">← Part 1: howtf does ./app reach main()?</a></div></div><nav class="frame series-nav related-reading" aria-label="Related reading"><span class="frame-title">related reading</span><div class="series-nav-links"><a href="/blog/pinned-memory-still-needs-to-move/">howtf can pinned memory still need to move?</a><a href="/blog/gpu-registration-failure-from-host-ram/">howtf did a GPU memory-registration error come from host RAM?</a><a href="/blog/nic-writes-directly-into-gpu-memory/">howtf does a NIC write directly into GPU memory?</a><a href="/topics/rdma/">RDMA deep dives</a></div></nav><div style="margin-top:1.5rem"><section class="subscribe" aria-labelledby="subscribe-heading"><div class="subscribe-intro"><h2 id="subscribe-heading" class="frame-title">subscribe</h2><div class="subscribe-links"><a href="https://www.linkedin.com/in/shde/">LinkedIn</a></div></div><form class="subscribe-form" action="https://buttondown.com/api/emails/embed-subscribe/howtf" method="post" target="_blank"><label for="nl-email">a deep dive every month or two:</label><div class="subscribe-fields"><input id="nl-email" type="email" name="email" required autocomplete="email" placeholder="you@example.com"><button type="submit">follow</button></div></form></section></div></article></div></main><dialog class="contents-dialog" aria-label="Article contents"><header class="dialog-header"><span>backtrace</span><button data-close-dialog aria-label="Close contents">Close ×</button></header><nav class="contents-list" aria-label="Jump to section"></nav></dialog><dialog class="figure-dialog" aria-label="Expanded diagram"><header class="dialog-header"><span class="inspection-title">Diagram</span><div><button data-inspect-size aria-pressed="false">Actual size</button><button data-close-dialog aria-label="Close diagram">Close ×</button></div></header><div class="inspection-content"></div></dialog><footer class="site-footer"><nav aria-label="Footer navigation"><a href="/privacy/">Privacy</a> · <a href="#top">Back to top ↑</a></nav></footer><script type="module">var e=[...document.querySelectorAll(`.theme-toggle`)],t=()=>{let t=document.documentElement.dataset.theme===`dark`;document.querySelectorAll(`[data-theme-name]`).forEach(e=>e.textContent=t?`Dark`:`Light`),e.forEach(e=>e.setAttribute(`aria-label`,`Switch to ${t?`light`:`dark`} theme`))};e.forEach(e=>e.addEventListener(`click`,()=>{let e=document.documentElement.dataset.theme===`dark`?`light`:`dark`;document.documentElement.dataset.theme=e;try{localStorage.setItem(`howtf-theme`,e)}catch{}t()})),matchMedia(`(prefers-color-scheme: dark)`).addEventListener(`change`,e=>{try{let e=localStorage.getItem(`howtf-theme`);if(e===`dark`||e===`light`)return}catch{}document.documentElement.dataset.theme=e.matches?`dark`:`light`,t()}),t();</script></body></html><script type="module" src="/_astro/_...slug_.astro_astro_type_script_index_0_lang.2E6PLGbz.js"></script>

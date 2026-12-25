@@ -1,0 +1,579 @@
+<!DOCTYPE html><html lang="en" data-theme="light"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>howtf did a GPU memory-registration error come from host RAM? · howtf.io</title><meta name="description" content="A production debugging story across NCCL, ConnectX, nvidia-peermem, DMA-BUF, retsnoop, and an inherited six-gigabyte CMA reserve. Part 2 of Memory Registration, All the Way Down."><meta name="author" content="Deep Shah"><meta name="generator" content="Astro v7.0.7"><link rel="canonical" href="https://howtf.io/blog/gpu-registration-failure-from-host-ram/"><link rel="icon" href="/favicon.svg" type="image/svg+xml"><link rel="alternate" type="application/rss+xml" title="howtf.io" href="/rss.xml"><meta property="og:title" content="howtf did a GPU memory-registration error come from host RAM? · howtf.io"><meta property="og:description" content="A production debugging story across NCCL, ConnectX, nvidia-peermem, DMA-BUF, retsnoop, and an inherited six-gigabyte CMA reserve. Part 2 of Memory Registration, All the Way Down."><meta property="og:type" content="article"><meta property="og:url" content="https://howtf.io/blog/gpu-registration-failure-from-host-ram/"><meta property="og:site_name" content="howtf.io"><meta property="og:image" content="https://howtf.io/og/blog/gpu-registration-failure-from-host-ram.png"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta name="twitter:card" content="summary_large_image"><meta name="twitter:title" content="howtf did a GPU memory-registration error come from host RAM? · howtf.io"><meta name="twitter:description" content="A production debugging story across NCCL, ConnectX, nvidia-peermem, DMA-BUF, retsnoop, and an inherited six-gigabyte CMA reserve. Part 2 of Memory Registration, All the Way Down."><meta name="twitter:image" content="https://howtf.io/og/blog/gpu-registration-failure-from-host-ram.png"><link rel="preload" href="/fonts/iAWriterQuattroS-Regular.woff2" as="font" type="font/woff2" crossorigin><script>
+      ;(() => {
+        let theme = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"
+        try {
+          const saved = localStorage.getItem("howtf-theme")
+          if (saved === "dark" || saved === "light") theme = saved
+        } catch {}
+        document.documentElement.dataset.theme = theme
+      })()
+    </script><script type="application/ld+json">{"@context":"https://schema.org","@type":"BlogPosting","headline":"howtf did a GPU memory-registration error come from host RAM?","description":"A production debugging story across NCCL, ConnectX, nvidia-peermem, DMA-BUF, retsnoop, and an inherited six-gigabyte CMA reserve. Part 2 of Memory Registration, All the Way Down.","keywords":"rdma, nccl, gpudirect, linux, memory","datePublished":"2026-09-14T00:00:00.000Z","url":"https://howtf.io/blog/gpu-registration-failure-from-host-ram/","mainEntityOfPage":"https://howtf.io/blog/gpu-registration-failure-from-host-ram/","isPartOf":{"@type":"CreativeWorkSeries","name":"Memory Registration, All the Way Down","url":"https://howtf.io/series/memory-registration-all-the-way-down/"},"image":"https://howtf.io/og/blog/gpu-registration-failure-from-host-ram.png","author":{"@type":"Person","name":"Deep Shah","url":"https://howtf.io","sameAs":["https://www.linkedin.com/in/shde/"]}}</script><script type="application/ld+json">{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"howtf.io","item":"https://howtf.io/"},{"@type":"ListItem","position":2,"name":"Memory Registration, All the Way Down","item":"https://howtf.io/series/memory-registration-all-the-way-down/"},{"@type":"ListItem","position":3,"name":"howtf did a GPU memory-registration error come from host RAM?","item":"https://howtf.io/blog/gpu-registration-failure-from-host-ram/"}]}</script><!-- GoatCounter analytics (free, no cookies). count.js skips localhost. --><script data-goatcounter="https://dshah.goatcounter.com/count" async src="https://gc.zgo.at/count.js"></script><script>
+      // Count clicks on links that leave howtf.io (e.g. to howtf-examples) as
+      // GoatCounter events named "ext:<url>". count() sends via sendBeacon, so
+      // the hit survives the page navigating away.
+      ;(() => {
+        const onClick = (e) => {
+          if (e.type === "auxclick" && e.button !== 1) return // middle button only
+          const a = e.target instanceof Element && e.target.closest("a[href]")
+          if (!a || a.host === location.host || !/^https?:$/.test(a.protocol)) return
+          window.goatcounter?.count?.({
+            path: "ext:" + a.href,
+            title: (a.textContent || "").trim().slice(0, 100),
+            event: true,
+          })
+        }
+        document.addEventListener("click", onClick)
+        document.addEventListener("auxclick", onClick) // middle-click opens a new tab
+      })()
+    </script><link rel="stylesheet" href="/_astro/Base.CdQRqgCt.css"></head><body id="top"><a class="skip-link" href="#main">Skip to content</a><header class="site-header"><a class="wordmark" href="/" aria-label="howtf.io home"><svg class="site-mark" viewBox="0 0 48 48" width="32" height="32" aria-hidden="true" focusable="false"><path fill="currentColor" d="M6 28l18 9 18-9v6l-18 9-18-9z"></path><path fill="currentColor" d="M6 19l18 9 18-9v6l-18 9-18-9z"></path><path fill="currentColor" fill-rule="evenodd" d="M3 10 21 1l18 9v5l-18 9-18-9zm10 0 8 4 8-4-8-4z"></path><path fill="var(--accent)" d="m35 17 5-2.5 5 2.5-5 2.5z"></path></svg>howtf.io</a><nav aria-label="Main navigation"><a href="/blog/" aria-current="page">posts</a><a href="/series/">series</a><a href="/about/">about</a></nav><button type="button" class="theme-toggle" aria-label="Switch to dark theme"><span class="theme-disc" aria-hidden="true"></span><span data-theme-name>Light</span></button></header><div class="reading-bar" aria-hidden="true" inert><a href="/" class="reading-home" aria-label="howtf.io home"><svg class="site-mark" viewBox="0 0 48 48" width="32" height="32" aria-hidden="true" focusable="false"><path fill="currentColor" d="M6 28l18 9 18-9v6l-18 9-18-9z"></path><path fill="currentColor" d="M6 19l18 9 18-9v6l-18 9-18-9z"></path><path fill="currentColor" fill-rule="evenodd" d="M3 10 21 1l18 9v5l-18 9-18-9zm10 0 8 4 8-4-8-4z"></path><path fill="var(--accent)" d="m35 17 5-2.5 5 2.5-5 2.5z"></path></svg></a><a href="#main" class="reading-location"><span class="reading-index"></span><span class="reading-heading">howtf did a GPU memory-registration error come from host RAM?</span></a><button type="button" data-open-contents>Contents</button><button type="button" class="theme-toggle" aria-label="Switch to dark theme"><span class="theme-disc" aria-hidden="true"></span></button><a href="#main" class="reading-top" aria-label="Back to article title">↑</a></div><main class="page post-page" id="main"><header class="post-header"><h1>howtf did a GPU memory-registration error come from host RAM?</h1><p class="dek">A production debugging story across NCCL, ConnectX, nvidia-peermem, DMA-BUF, retsnoop, and an inherited six-gigabyte CMA reserve. Part 2 of Memory Registration, All the Way Down.</p><p class="meta"><b>Deep Shah</b><span>Sep 14, 2026</span><span>20 min read</span><span class="chip-pill">Memory Registration, All the Way Down · Part 2</span></p></header><div class="post-grid"><nav class="rail" aria-label="table of contents" data-toc><details class="rail-toc" open><summary class="rail-title">backtrace</summary><ol><li><a href="#1-the-first-model-was-entirely-reasonable"><span class="fno">#0</span><span>The first model was entirely reasonable</span></a></li><li><a href="#2-the-first-clue-was-checkpointing"><span class="fno">#1</span><span>The first clue was checkpointing</span></a></li><li><a href="#3-there-was-also-a-real-nvidia-teardown-race"><span class="fno">#2</span><span>There was also a real NVIDIA teardown race</span></a></li><li><a href="#4-moving-to-r535-and-dma-buf-removed-one-whole-path"><span class="fno">#3</span><span>Moving to R535 and DMA-BUF removed one whole path</span></a></li><li><a href="#5-the-fleet-could-not-become-a-laboratory"><span class="fno">#4</span><span>The fleet could not become a laboratory</span></a></li><li><a href="#6-retsnoop-record-the-error-path-not-the-whole-machine"><span class="fno">#5</span><span>Retsnoop: record the error path, not the whole machine</span></a></li><li><a href="#7-the-pointer-was-in-host-memory"><span class="fno">#6</span><span>The pointer was in host memory</span></a></li><li><a href="#8-the-host-buffer-hidden-inside-nccl"><span class="fno">#7</span><span>The host buffer hidden inside NCCL</span></a></li><li><a href="#9-following-the-host-page-into-the-nvidia-driver"><span class="fno">#8</span><span>Following the host page into the NVIDIA driver</span></a></li><li class="sub"><a href="#why-a-cuda-host-allocation-can-still-be-a-cma-page"><span>Why a CUDA host allocation can still be a CMA page</span></a></li><li><a href="#10-the-page-belonged-to-migrate_cma"><span class="fno">#9</span><span>The page belonged to MIGRATE_CMA</span></a></li><li><a href="#11-the-inherited-six-gigabyte-reserve"><span class="fno">#10</span><span>The inherited six-gigabyte reserve</span></a></li><li><a href="#12-the-allocator-intentionally-consumed-cma-first"><span class="fno">#11</span><span>The allocator intentionally consumed CMA first</span></a></li><li><a href="#13-the-reconstructed-failing-stack"><span class="fno">#12</span><span>The reconstructed failing stack</span></a></li><li><a href="#14-why-r535-and-dma-buf-helped-but-did-not-finish-the-job"><span class="fno">#13</span><span>Why R535 and DMA-BUF helped but did not finish the job</span></a></li><li><a href="#15-why-it-looked-random"><span class="fno">#14</span><span>Why it looked random</span></a></li><li><a href="#16-what-checkpointing-probably-changed"><span class="fno">#15</span><span>What checkpointing probably changed</span></a></li><li><a href="#17-the-one-variable-experiment"><span class="fno">#16</span><span>The one-variable experiment</span></a></li><li><a href="#18-the-causal-chain"><span class="fno">#17</span><span>The causal chain</span></a></li><li><a href="#19-what-the-incident-changed-in-how-i-debug-registration-failures"><span class="fno">#18</span><span>What the incident changed in how I debug registration failures</span></a></li><li class="sub"><a href="#the-transport-label-is-not-the-allocation-type"><span>The transport label is not the allocation type</span></a></li><li class="sub"><a href="#enomem-needs-provenance"><span>ENOMEM needs provenance</span></a></li><li class="sub"><a href="#a-successful-partial-fix-can-hide-a-second-bug"><span>A successful partial fix can hide a second bug</span></a></li><li class="sub"><a href="#configuration-is-an-interface"><span>Configuration is an interface</span></a></li><li class="sub"><a href="#production-observability-can-be-the-experiment"><span>Production observability can be the experiment</span></a></li><li><a href="#20-what-remains-uncertain"><span class="fno">#19</span><span>What remains uncertain</span></a></li><li><a href="#source-map"><span class="fno">#20</span><span>Source map</span></a></li></ol></details></nav><article class="article"><div class="article-body"><blockquote>
+<p><strong>Memory Registration, All the Way Down, Part 2.</strong> <a href="/blog/nic-writes-directly-into-gpu-memory/">Part 1</a> builds the registration and PCIe data path. <a href="/blog/pinned-memory-still-needs-to-move/">Part 3</a> opens the Linux pinning and migration mechanism behind the root cause.</p>
+</blockquote>
+<p>The exact production logs are no longer available, but the failure was easy to describe and hard to catch:</p>
+<div class="expressive-code"><link rel="stylesheet" href="/_astro/ec.2h6ab.css"><script type="module" src="/_astro/ec.0vx5m.js"></script><figure class="frame"><figcaption class="header"></figcaption><pre data-language="text"><code><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">Call to ibv_reg_mr_iova2 failed with error Cannot allocate memory</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="Call to ibv_reg_mr_iova2 failed with error Cannot allocate memory"><div></div></button></div></figure></div>
+<p>A distributed training job would run on an H100 cluster, complete some number of steps, and then lose a network connection while the NVIDIA Collective Communications Library (NCCL) registered memory. The same job on the same machine might succeed on retry. The hosts were not out of RAM. The GPU still had memory. The ConnectX-7 devices were present and healthy. Kernel and driver matrices did not produce a clean boundary.</p>
+<p>At fleet scale, “rare” was not small. Meta’s broader H100 deployment was measured in hundreds of thousands of accelerators; the directly affected jobs were spread across multiple Grand Teton clusters rather than every GPU failing at once. At bad points, this signature appeared hundreds of times in a week. A failed training job could throw away hours of expensive accelerator work.</p>
+<p>The obvious place to look was GPU memory. The page that explained the failure was a CPU page inside a Linux <strong>Contiguous Memory Allocator (CMA)</strong> region.</p>
+<blockquote>
+<p><strong>Scope note.</strong> This reconstructs an incident I worked on at Meta. The symptom existed in some form before I joined the final investigation; I became directly involved in early 2024, and the closing investigation took roughly four months. Exact production logs, the private NVIDIA patch, and the precise internal kernel build are no longer available. Observed facts are stated as observations. Kernel call stacks labelled <strong>reconstructed</strong> are built from public NCCL 2.17-generation source, Linux 6.x, rdma-core, and NVIDIA R525/R535/R555 source; those R-numbers name NVIDIA Linux driver branches. The mechanisms are source-checked; the placeholder addresses are not historical evidence.</p>
+</blockquote>
+<hr>
+<h2 id="1-the-first-model-was-entirely-reasonable">1. The first model was entirely reasonable</h2>
+<p>Part 1 built the expected GPUDirect registration path:</p>
+<div class="expressive-code"><figure class="frame"><figcaption class="header"></figcaption><pre data-language="text"><code><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">CUDA buffer</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">    </span></span><span style="--0:#ebdbb2;--1:#3c3836">-&gt; ibv_reg_mr_iova2()</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">    </span></span><span style="--0:#ebdbb2;--1:#3c3836">-&gt; RDMA peer-memory lookup</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">    </span></span><span style="--0:#ebdbb2;--1:#3c3836">-&gt; nvidia-peermem</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">    </span></span><span style="--0:#ebdbb2;--1:#3c3836">-&gt; nvidia_p2p_get_pages()</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">    </span></span><span style="--0:#ebdbb2;--1:#3c3836">-&gt; map GPU pages for ConnectX</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">    </span></span><span style="--0:#ebdbb2;--1:#3c3836">-&gt; program an MKey</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="CUDA buffer    -> ibv_reg_mr_iova2()    -> RDMA peer-memory lookup    -> nvidia-peermem    -> nvidia_p2p_get_pages()    -> map GPU pages for ConnectX    -> program an MKey"><div></div></button></div></figure></div>
+<p>If that call returns <code>ENOMEM</code>, several GPU-side explanations are plausible:</p>
+<div class="expressive-code"><figure class="frame"><figcaption class="header"></figcaption><pre data-language="text"><code><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">BAR1 mapping space exhausted</span></div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">GPU peer mapping failed</span></div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">NVIDIA registration cache inconsistent</span></div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">MKey or HCA resource exhausted</span></div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">IOMMU / peer topology unsupported</span></div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">GPU allocation being torn down concurrently</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="BAR1 mapping space exhaustedGPU peer mapping failedNVIDIA registration cache inconsistentMKey or HCA resource exhaustedIOMMU / peer topology unsupportedGPU allocation being torn down concurrently"><div></div></button></div></figure></div>
+<p>One explanation deserved explicit elimination: the process’s locked-memory limit, <code>RLIMIT_MEMLOCK</code>. Public NCCL incidents with this exact surface line are often fixed by raising <code>ulimit -l</code>. That was not this failure. RDMA checks the locked-memory budget before it pins userspace pages. Once the investigation had identified the backing page as <code>MIGRATE_CMA</code>, this failure had necessarily progressed below that accounting gate and into page pinning and migration. The final one-variable rollout changed <code>hugetlb_cma</code> and no memlock policy. A static locked-memory limit cannot explain why removing only the CMA reserve made this signature disappear.</p>
+<p>BAR1 was especially attractive. NVIDIA’s forums and GPUDirect documentation contain real cases where a small or misconfigured BAR1 aperture prevents a peer device from mapping enough GPU memory. The error surface was consistent with that class, and the R525 fleet used the proprietary NVIDIA kernel module, which made the NVIDIA side difficult to inspect.</p>
+<p>So the investigation began where the architecture pointed: GPU virtual addresses, peer memory, BAR mappings, and the NVIDIA Linux GPU kernel driver.</p>
+<p>That was not wasted work. One of the bugs was there.</p>
+<hr>
+<h2 id="2-the-first-clue-was-checkpointing">2. The first clue was checkpointing</h2>
+<p>The failures seemed to cluster around checkpoint activity.</p>
+<p>The checkpoint path used forked workers. Those workers continued executing in an inherited address space while the main training process kept running. Checkpointing also created host-memory pressure, page-cache activity, and a large change in allocator history. Depending on the workload, it could overlap communicator setup or first use of a network path.</p>
+<p>One mitigation moved the relevant memory registration earlier, before the checkpoint phase. The failure rate appeared to drop.</p>
+<p>That result was persuasive for two reasons:</p>
+<ol>
+<li>It changed only the temporal overlap with checkpointing.</li>
+<li>Memory-registration failures are sensitive to lifetime and pressure.</li>
+</ol>
+<p>The working theory became:</p>
+<div class="expressive-code"><figure class="frame"><figcaption class="header"></figcaption><pre data-language="text"><code><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">checkpointing</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">    </span></span><span style="--0:#ebdbb2;--1:#3c3836">-&gt; host-memory pressure or process-lifecycle activity</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">    </span></span><span style="--0:#ebdbb2;--1:#3c3836">-&gt; peer-memory registration becomes unreliable</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="checkpointing    -> host-memory pressure or process-lifecycle activity    -> peer-memory registration becomes unreliable"><div></div></button></div></figure></div>
+<p>For a while, the workaround was good enough to let training proceed.</p>
+<p>The mitigation was operationally valuable because it returned capacity while the investigation continued. It also made the checkpoint correlation easy to over-weight.</p>
+<hr>
+<h2 id="3-there-was-also-a-real-nvidia-teardown-race">3. There was also a real NVIDIA teardown race</h2>
+<p>The R525-era path depended on <code>nvidia-peermem</code> and the NVIDIA P2P page APIs. Those APIs needed a teardown protocol. If a CUDA allocation disappeared while the RNIC still held a mapping, the peer driver had to invalidate or release its state in the right order.</p>
+<p>NVIDIA identified a race and supplied a patched driver. The private patch itself is no longer available, so I cannot claim its exact data structure or callback sequence. The closest public match is documented in NVIDIA’s GPUDirect RDMA guide for the R515-through-early-R535 family:</p>
+<div class="expressive-code"><figure class="frame"><figcaption class="header"></figcaption><pre data-language="text"><code><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">GPU driver invokes the invalidation callback</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">                </span></span><span style="--0:#ebdbb2;--1:#3c3836">||</span></div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">I/O driver calls nvidia_p2p_put_pages()</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">                </span></span><span style="--0:#ebdbb2;--1:#3c3836">||</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">             </span></span><span style="--0:#ebdbb2;--1:#3c3836">race</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="GPU driver invokes the invalidation callback                ||I/O driver calls nvidia_p2p_put_pages()                ||             race"><div></div></button></div></figure></div>
+<p>NVIDIA introduced persistent <code>get_pages</code> / <code>put_pages</code> APIs to avoid that callback race, updated <code>nvidia-peermem</code>, shipped the change in R535.14+, and backported it to R525.105.17+.</p>
+<p>Installing the vendor fix reduced the failures, but jobs were still failing with similar NCCL errors. We had fixed one defect and still had another to find.</p>
+<p>At the NCCL layer, both looked like this:</p>
+<div class="expressive-code"><figure class="frame"><figcaption class="header"></figcaption><pre data-language="text"><code><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">memory registration failed</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="memory registration failed"><div></div></button></div></figure></div>
+<p>The error had collapsed two different mechanisms into one sentence.</p>
+<hr>
+<h2 id="4-moving-to-r535-and-dma-buf-removed-one-whole-path">4. Moving to R535 and DMA-BUF removed one whole path</h2>
+<p>The next large experiment was architectural rather than local.</p>
+<p>The fleet moved from the R525 proprietary kernel-module setup toward an R535 open-kernel-module setup and enabled NCCL’s DMA-BUF registration for supported CUDA buffers.</p>
+<p>R535 alone was not the switch. In this generation, DMA-BUF GPUDirect required the open kernel-module flavor, CUDA 11.7 or newer, Linux 5.12 or newer, and compatible RDMA provider support. NCCL also probed the network plugin, CUDA driver/device capability, and the chosen network device’s pointer support at runtime. Telemetry showed that eligible GPU buffers were actually taking the DMA-BUF branch; unsupported or host buffers still used their ordinary registration paths.</p>
+<p>Before:</p>
+<div class="expressive-code"><figure class="frame"><figcaption class="header"></figcaption><pre data-language="text"><code><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">CUDA buffer</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">  </span></span><span style="--0:#ebdbb2;--1:#3c3836">-&gt; ibv_reg_mr_iova2()</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">  </span></span><span style="--0:#ebdbb2;--1:#3c3836">-&gt; nvidia-peermem</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">  </span></span><span style="--0:#ebdbb2;--1:#3c3836">-&gt; NVIDIA P2P page APIs</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">  </span></span><span style="--0:#ebdbb2;--1:#3c3836">-&gt; mlx5 MKey</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="CUDA buffer  -> ibv_reg_mr_iova2()  -> nvidia-peermem  -> NVIDIA P2P page APIs  -> mlx5 MKey"><div></div></button></div></figure></div>
+<p>After:</p>
+<div class="expressive-code"><figure class="frame"><figcaption class="header"></figcaption><pre data-language="text"><code><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">CUDA buffer</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">  </span></span><span style="--0:#ebdbb2;--1:#3c3836">-&gt; export DMA-BUF fd</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">  </span></span><span style="--0:#ebdbb2;--1:#3c3836">-&gt; ibv_reg_dmabuf_mr()</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">  </span></span><span style="--0:#ebdbb2;--1:#3c3836">-&gt; mlx5 attaches to NVIDIA exporter</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">  </span></span><span style="--0:#ebdbb2;--1:#3c3836">-&gt; exporter supplies DMA mapping</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">  </span></span><span style="--0:#ebdbb2;--1:#3c3836">-&gt; mlx5 MKey</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="CUDA buffer  -> export DMA-BUF fd  -> ibv_reg_dmabuf_mr()  -> mlx5 attaches to NVIDIA exporter  -> exporter supplies DMA mapping  -> mlx5 MKey"><div></div></button></div></figure></div>
+<p>The change removed the legacy peer-memory ownership protocol, its private callback interface, and much of the stale-mapping surface from GPU-buffer registration.</p>
+<p>The failure rate dropped again. For a short period, the remaining failures looked like rollout noise or unrelated resource problems. Then a new workload started failing with the same family of messages despite having no checkpoint overlap. Checkpoint overlap could no longer explain every failure.</p>
+<figure class="frame diagram">
+  <span class="frame-title">fig. 1 · four months of plausible fixes</span>
+  <div class="diagram-body">
+    <svg viewBox="0 0 720 300" role="img" aria-label="Diagram: a timeline of the investigation with a stepped failure-rate line. The rate starts high on the R525 fleet with intermittent ENOMEM registration failures. It drops after the mitigation of registering before checkpoints, drops again after NVIDIA's P2P teardown fix, and drops further after the R535 and DMA-BUF rollout, but never reaches zero. A new workload then fails without any checkpoint overlap. Only setting hugetlb_cma to zero takes the rate to zero, where it stays for weeks and then months.">
+      <g font-family="var(--font-mono)" font-size="10">
+        <line x1="40" y1="228" x2="700" y2="228" stroke="var(--border)" stroke-width="1.2"/>
+        <path d="M 40 70 L 175 70 L 175 100 L 285 100 L 285 122 L 395 122 L 395 160 L 505 160 L 505 150 L 615 150 L 615 226 L 700 226" fill="none" stroke="var(--accent)" stroke-width="1.8"/>
+        <g stroke="var(--muted)" stroke-width="1" stroke-dasharray="3 3">
+          <line x1="175" y1="70" x2="175" y2="228"/>
+          <line x1="285" y1="100" x2="285" y2="228"/>
+          <line x1="395" y1="122" x2="395" y2="228"/>
+          <line x1="505" y1="160" x2="505" y2="228"/>
+          <line x1="615" y1="150" x2="615" y2="228"/>
+        </g>
+        <g fill="var(--muted)">
+          <text x="44" y="52">hundreds of failures</text>
+          <text x="44" y="64">in bad weeks · R525</text>
+          <text x="175" y="244" text-anchor="middle">register before</text>
+          <text x="175" y="256" text-anchor="middle">checkpoints</text>
+          <text x="285" y="244" text-anchor="middle">NVIDIA P2P</text>
+          <text x="285" y="256" text-anchor="middle">teardown fix</text>
+          <text x="395" y="244" text-anchor="middle">R535 +</text>
+          <text x="395" y="256" text-anchor="middle">DMA-BUF</text>
+          <text x="505" y="244" text-anchor="middle">recurrence, no</text>
+          <text x="505" y="256" text-anchor="middle">checkpoint overlap</text>
+          <text x="615" y="244" text-anchor="middle" fill="var(--accent)">hugetlb_cma=0</text>
+        </g>
+        <text x="512" y="140" fill="var(--muted)">retsnoop probes go out</text>
+        <text x="698" y="214" text-anchor="end" fill="var(--accent)">zero, for weeks, then months</text>
+      </g>
+      <text x="360" y="288" text-anchor="middle" font-family="var(--font-display)" font-size="11" fill="var(--accent)">every drop was a real fix for a real bug. only the last one was this bug.</text>
+    </svg>
+    <p class="legend">
+      <span><span class="k" style="background:var(--accent)"></span>rate of "Call to ibv_reg_mr_iova2 failed" (not to scale)</span>
+    </p>
+  </div>
+</figure>
+<hr>
+<h2 id="5-the-fleet-could-not-become-a-laboratory">5. The fleet could not become a laboratory</h2>
+<p>Reserving a cluster and running the job until it failed would have tied up too much training capacity.</p>
+<p>A rare failure on one H100 node is already expensive to reproduce. A distributed failure may require many nodes, the right allocator history, the right process timing, and enough runtime for a lazy connection or secondary communicator to initialize. Parking that capacity indefinitely removes it from training. Rebooting into instrumented kernels or repeatedly changing drivers adds another operational cost.</p>
+<p>The affected clusters needed to keep doing useful work. A retry was cheaper than reserving a large slice of the fleet for an open-ended experiment—even though, across the fleet, the retries were expensive.</p>
+<p>We needed to collect the relevant evidence when a registration failed in production:</p>
+<div class="expressive-code"><figure class="frame"><figcaption class="header"></figcaption><pre data-language="text"><code><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">Do not trace every successful registration.</span></div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">Do not dump every kernel call.</span></div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">Capture the deepest failing path, the pointer, and the return code</span></div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">only when the rare error occurs.</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="Do not trace every successful registration.Do not dump every kernel call.Capture the deepest failing path, the pointer, and the return codeonly when the rare error occurs."><div></div></button></div></figure></div>
+<p>That is where retsnoop became useful.</p>
+<hr>
+<h2 id="6-retsnoop-record-the-error-path-not-the-whole-machine">6. Retsnoop: record the error path, not the whole machine</h2>
+<p><a href="https://github.com/anakryiko/retsnoop">Retsnoop</a> is a BPF kernel tracing tool that let us follow rare error returns without recording every call on the machine.</p>
+<p>It can attach to a selected entry function, trace an allowed set of callees, and emit only calls that satisfy an error filter. It can also capture arguments and, on supported CPUs, use Last Branch Records to look inside a function whose return value alone is too generic.</p>
+<div class="expressive-code"><figure class="frame"><figcaption class="header"></figcaption><pre data-language="text"><code><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">ordinary tracing:</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">    </span></span><span style="--0:#ebdbb2;--1:#3c3836">millions of calls -&gt; enormous trace -&gt; find one failure later</span></div></div><div class="ec-line"><div class="code">
+</div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">failure-triggered retsnoop:</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">    </span></span><span style="--0:#ebdbb2;--1:#3c3836">watch selected call tree -&gt; emit only the failing invocation</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="ordinary tracing:    millions of calls -> enormous trace -> find one failure laterfailure-triggered retsnoop:    watch selected call tree -> emit only the failing invocation"><div></div></button></div></figure></div>
+<p>We deployed progressively narrower probes around RDMA MR creation and the NVIDIA host-memory import path. Each failure told us which layer to instrument next.</p>
+<p>The original trace is gone, but the investigation ladder was approximately:</p>
+<div class="expressive-code"><figure class="frame"><figcaption class="header"></figcaption><pre data-language="text"><code><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">ibv registration returned ENOMEM</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">    </span></span><span style="--0:#ebdbb2;--1:#3c3836">|</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">    </span></span><span style="--0:#ebdbb2;--1:#3c3836">v</span></div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">mlx5 user-MR creation failed</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">    </span></span><span style="--0:#ebdbb2;--1:#3c3836">|</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">    </span></span><span style="--0:#ebdbb2;--1:#3c3836">v</span></div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">memory could not be made stable for the requested registration</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">    </span></span><span style="--0:#ebdbb2;--1:#3c3836">|</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">    </span></span><span style="--0:#ebdbb2;--1:#3c3836">v</span></div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">inspect the actual userspace address and its backing page</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="ibv registration returned ENOMEM    |    vmlx5 user-MR creation failed    |    vmemory could not be made stable for the requested registration    |    vinspect the actual userspace address and its backing page"><div></div></button></div></figure></div>
+<p>The critical step was to stop treating the address as “a GPU pointer because NCCL is using GDR.”</p>
+<hr>
+<h2 id="7-the-pointer-was-in-host-memory">7. The pointer was in host memory</h2>
+<p>As reconstructed from the surviving classification, the failing address belonged to the process’s host address space. <code>/proc/&lt;pid&gt;/maps</code> was one of the checks used while following it, together with the CUDA/NVIDIA import path. The retained conclusion was that this was CPU-backed memory made accessible to CUDA, not an ordinary <code>cudaMalloc()</code> framebuffer allocation.</p>
+<p>I no longer have the exact mapping label, whether anonymous, shmem, or memfd-like. The surviving evidence did establish where the memory lived:</p>
+<div class="expressive-code"><figure class="frame"><figcaption class="header"></figcaption><pre data-language="text"><code><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">not GPU framebuffer</span></div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">not a BAR1 virtual mapping</span></div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">CPU-backed host memory</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="not GPU framebuffernot a BAR1 virtual mappingCPU-backed host memory"><div></div></button></div></figure></div>
+<p>That left a question about NCCL itself: why was a GPUDirect connection registering CPU memory?</p>
+<hr>
+<h2 id="8-the-host-buffer-hidden-inside-nccl">8. The host buffer hidden inside NCCL</h2>
+<p>The public NCCL 2.17.1 source makes the split visible.</p>
+<p>NCCL supports multiple protocols, including LL (“low latency”), LL128, and SIMPLE. On a dedicated <strong>send</strong> connection with GPUDirect enabled, the public code places most protocol buffers in device memory but deliberately leaves <code>NCCL_PROTO_LL</code> in host memory.</p>
+<p>Abridged to the decision rather than the exact source syntax:</p>
+<div class="expressive-code"><figure class="frame"><figcaption class="header"></figcaption><pre data-language="cpp"><code><div class="ec-line"><div class="code"><span style="--0:#FC7565;--1:#9D0006">for</span><span style="--0:#EBDBB2;--1:#3C3836"> each protocol p:</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#EBDBB2;--1:#3C3836">    </span></span><span style="--0:#EBDBB2;--1:#3C3836">use_device_memory </span><span style="--0:#8EC07C;--1:#396A4C">=</span><span style="--0:#EBDBB2;--1:#3C3836"> use_gdr </span><span style="--0:#FC7565;--1:#9D0006">&amp;&amp;</span><span style="--0:#EBDBB2;--1:#3C3836"> </span><span style="--0:#AB9C88;--1:#695E54">(</span><span style="--0:#EBDBB2;--1:#3C3836">p </span><span style="--0:#8EC07C;--1:#396A4C">!=</span><span style="--0:#EBDBB2;--1:#3C3836"> NCCL_PROTO_LL</span><span style="--0:#AB9C88;--1:#695E54">)</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#EBDBB2;--1:#3C3836">    </span></span><span style="--0:#EBDBB2;--1:#3C3836">allocate buffer in selected memory bank</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="for each protocol p:    use_device_memory = use_gdr &amp;&amp; (p != NCCL_PROTO_LL)    allocate buffer in selected memory bank"><div></div></button></div></figure></div>
+<p>In the same-process proxy configuration used by these jobs, NCCL allocates its host-memory bank through CUDA mapped host memory. Public NCCL 2.17 uses <code>cudaHostAlloc(..., cudaHostAllocMapped)</code> in that path. Other shared-memory paths use <code>cudaHostRegister()</code> over a mapped host range.</p>
+<p>NCCL builds a small number of backing allocations, or banks, and places several subranges inside them. On this send path, the host bank contains the LL protocol buffer and the <code>ncclSendMem</code> / <code>ncclRecvMem</code> control structures. That is the CPU control plane inside the connection.</p>
+<p>The registration loop does <strong>not</strong>, however, register the entire bank once. It walks the active protocols and passes each protocol buffer’s pointer and length to the network plugin:</p>
+<figure class="frame diagram">
+  <span class="frame-title">fig. 2 · the CPU control plane inside a GPUDirect connection</span>
+  <div class="diagram-body">
+    <svg viewBox="0 0 720 350" role="img" aria-label="Diagram: an NCCL send connection with GPUDirect enabled keeps two backing banks. The device bank in GPU memory holds the SIMPLE and LL128 protocol subranges; after the R535 rollout each registers with the RNIC through ibv_reg_dmabuf_mr. The host bank in CPU memory holds the LL protocol subrange, which registers through the ordinary ibv_reg_mr_iova2 path, plus the ncclSendMem and ncclRecvMem control structures, which share the bank but are not the object of the registration loop.">
+      <defs>
+        <marker id="p2f2a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <path d="M 0 0 L 10 5 L 0 10 z" fill="var(--ldr)"/>
+        </marker>
+        <marker id="p2f2b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <path d="M 0 0 L 10 5 L 0 10 z" fill="var(--accent)"/>
+        </marker>
+      </defs>
+      <g font-family="var(--font-mono)" font-size="11">
+        <rect x="30" y="30" width="280" height="130" fill="var(--ldr)" opacity="0.07"/>
+        <rect x="30" y="30" width="280" height="130" fill="none" stroke="var(--ldr)" stroke-width="1.5"/>
+        <text x="44" y="50" fill="var(--ldr)">device bank · GPU memory</text>
+        <rect x="50" y="62" width="240" height="30" fill="var(--ldr)" opacity="0.16"/>
+        <rect x="50" y="62" width="240" height="30" fill="none" stroke="var(--ldr)" stroke-width="1.2"/>
+        <text x="170" y="81" text-anchor="middle" fill="var(--text)">SIMPLE subrange</text>
+        <rect x="50" y="100" width="240" height="30" fill="var(--ldr)" opacity="0.16"/>
+        <rect x="50" y="100" width="240" height="30" fill="none" stroke="var(--ldr)" stroke-width="1.2"/>
+        <text x="170" y="119" text-anchor="middle" fill="var(--text)">LL128 subrange</text>
+        <rect x="30" y="190" width="280" height="130" fill="var(--sec)" opacity="0.06"/>
+        <rect x="30" y="190" width="280" height="130" fill="none" stroke="var(--sec)" stroke-width="1.5"/>
+        <text x="44" y="210" fill="var(--sec)">host bank · CPU memory</text>
+        <rect x="50" y="222" width="240" height="30" fill="var(--accent)" opacity="0.14"/>
+        <rect x="50" y="222" width="240" height="30" fill="none" stroke="var(--accent)" stroke-width="1.8"/>
+        <text x="170" y="241" text-anchor="middle" fill="var(--accent)">LL protocol subrange</text>
+        <rect x="50" y="260" width="240" height="44" fill="none" stroke="var(--muted)" stroke-width="1" stroke-dasharray="4 3"/>
+        <text x="170" y="278" text-anchor="middle" fill="var(--muted)">ncclSendMem / ncclRecvMem</text>
+        <text x="170" y="294" text-anchor="middle" font-size="10" fill="var(--muted)">share the bank, not this loop's target</text>
+        <rect x="440" y="62" width="250" height="52" fill="none" stroke="var(--ldr)" stroke-width="1.4"/>
+        <text x="565" y="84" text-anchor="middle" fill="var(--ldr)">ibv_reg_dmabuf_mr()</text>
+        <text x="565" y="101" text-anchor="middle" font-size="10" fill="var(--muted)">DMA-BUF path, after R535 rollout</text>
+        <rect x="440" y="222" width="250" height="52" fill="none" stroke="var(--accent)" stroke-width="1.8"/>
+        <text x="565" y="244" text-anchor="middle" fill="var(--accent)">ibv_reg_mr_iova2()</text>
+        <text x="565" y="261" text-anchor="middle" font-size="10" fill="var(--muted)">ordinary host MR, FOLL_LONGTERM</text>
+      </g>
+      <g stroke="var(--ldr)" stroke-width="1.4" fill="none" marker-end="url(#p2f2a)">
+        <path d="M 290 77 L 436 82"/>
+        <path d="M 290 115 L 436 96"/>
+      </g>
+      <g stroke="var(--accent)" stroke-width="1.6" fill="none" marker-end="url(#p2f2b)">
+        <path d="M 290 237 L 436 245"/>
+      </g>
+      <text x="565" y="48" text-anchor="middle" font-family="var(--font-display)" font-size="10" fill="var(--muted)">one registration per active protocol subrange</text>
+      <text x="360" y="340" text-anchor="middle" font-family="var(--font-display)" font-size="11" fill="var(--accent)">GPUDirect never meant every buffer lives in VRAM. the LL buffer stayed on the CPU.</text>
+    </svg>
+    <p class="legend">
+      <span><span class="k" style="background:var(--ldr)"></span>GPU memory · DMA-BUF registration</span>
+      <span><span class="k" style="background:var(--sec)"></span>host memory</span>
+      <span><span class="k" style="background:var(--accent)"></span>the host subrange that failed</span>
+    </p>
+  </div>
+</figure>
+<p>The control structures share the host backing allocation, but they are not the intentional object of this registration loop. Verbs rounds a requested subrange to page boundaries while pinning it, so adjacent padding can share a pinned page; that is different from NCCL registering the whole host bank as one MR.</p>
+<p>For a CUDA buffer, DMA-BUF may be selected.</p>
+<p>For a host buffer, stock NCCL falls through to the ordinary MR path. With relaxed ordering enabled in the IB plugin, that path calls <code>ibv_reg_mr_iova2()</code>, exactly as fig. 2 shows.</p>
+<p>This reconciles an otherwise confusing observation: moving GPU buffers to DMA-BUF removed <code>nvidia-peermem</code> from the GPU path, but it did not remove ordinary host-memory registration from the connection.</p>
+<p>I no longer have the allocation record. The public NCCL source points to <code>NCCL_PROTO_LL</code>, but I can’t rule out another CUDA-mapped NCCL host buffer. The mechanism is the same either way.</p>
+<p>The important topology is:</p>
+<figure class="frame diagram">
+  <span class="frame-title">fig. 3 · one page, three opinions about its lifetime</span>
+  <div class="diagram-body">
+    <svg viewBox="0 0 720 280" role="img" aria-label="Diagram: one host page sits in the center. Three subsystems hold claims on it: the CPU can access it through the process page table, the GPU can access it because CUDA mapped and pinned it, and the RNIC must access it because NCCL registered it for RDMA. Each arrow carries a different lifetime contract.">
+      <defs>
+        <marker id="p2f3a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <path d="M 0 0 L 10 5 L 0 10 z" fill="var(--krn)"/>
+        </marker>
+        <marker id="p2f3b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <path d="M 0 0 L 10 5 L 0 10 z" fill="var(--ldr)"/>
+        </marker>
+        <marker id="p2f3c" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <path d="M 0 0 L 10 5 L 0 10 z" fill="var(--seg)"/>
+        </marker>
+      </defs>
+      <g font-family="var(--font-mono)" font-size="11">
+        <rect x="290" y="112" width="140" height="52" fill="var(--accent)" opacity="0.14"/>
+        <rect x="290" y="112" width="140" height="52" fill="none" stroke="var(--accent)" stroke-width="1.8"/>
+        <text x="360" y="134" text-anchor="middle" fill="var(--accent)">one host page</text>
+        <text x="360" y="151" text-anchor="middle" font-size="10" fill="var(--muted)">4 KiB of CPU RAM</text>
+        <rect x="40" y="40" width="170" height="40" fill="var(--krn)" opacity="0.14"/>
+        <rect x="40" y="40" width="170" height="40" fill="none" stroke="var(--krn)" stroke-width="1.5"/>
+        <text x="125" y="64" text-anchor="middle" fill="var(--krn)">CPU</text>
+        <rect x="510" y="40" width="170" height="40" fill="var(--ldr)" opacity="0.14"/>
+        <rect x="510" y="40" width="170" height="40" fill="none" stroke="var(--ldr)" stroke-width="1.5"/>
+        <text x="595" y="64" text-anchor="middle" fill="var(--ldr)">GPU</text>
+        <rect x="510" y="196" width="170" height="40" fill="var(--seg)" opacity="0.14"/>
+        <rect x="510" y="196" width="170" height="40" fill="none" stroke="var(--seg)" stroke-width="1.5"/>
+        <text x="595" y="220" text-anchor="middle" fill="var(--seg)">RNIC</text>
+      </g>
+      <g stroke-width="1.4" fill="none">
+        <path d="M 210 66 C 260 80, 270 100, 288 116" stroke="var(--krn)" marker-end="url(#p2f3a)"/>
+        <path d="M 510 66 C 470 80, 456 100, 434 116" stroke="var(--ldr)" marker-end="url(#p2f3b)"/>
+        <path d="M 510 212 C 480 200, 460 180, 434 160" stroke="var(--seg)" marker-end="url(#p2f3c)"/>
+      </g>
+      <g font-family="var(--font-display)" font-size="10">
+        <text x="150" y="106" fill="var(--krn)">can access it</text>
+        <text x="150" y="119" fill="var(--muted)">process page table</text>
+        <text x="452" y="90" fill="var(--ldr)">can access it</text>
+        <text x="452" y="103" fill="var(--muted)">CUDA mapped + pinned it</text>
+        <text x="498" y="180" text-anchor="end" fill="var(--seg)">must access it</text>
+        <text x="498" y="193" text-anchor="end" fill="var(--muted)">NCCL registered it for RDMA</text>
+      </g>
+      <text x="360" y="266" text-anchor="middle" font-family="var(--font-display)" font-size="11" fill="var(--accent)">each arrow is a different contract, and none of the three knew the other two existed.</text>
+    </svg>
+  </div>
+</figure>
+<hr>
+<h2 id="9-following-the-host-page-into-the-nvidia-driver">9. Following the host page into the NVIDIA driver</h2>
+<p>One way CUDA makes pre-existing host memory GPU-accessible is to import and lock the userspace pages. The production evidence showed that an NVIDIA host-memory pin was involved, but it did not preserve the exact userspace allocation API.</p>
+<p>The exact production R525 module was proprietary. The exact CUDA entry point is also no longer recoverable: it may have been a mapped-host allocation, registration of pre-existing file-backed memory, or another NCCL host-memory path. Public open-module source therefore gives us the closest inspectable version of the lifetime contract, not proof of the exact production call stack.</p>
+<h3 id="why-a-cuda-host-allocation-can-still-be-a-cma-page">Why a CUDA host allocation can still be a CMA page</h3>
+<p>There are two different NVIDIA system-memory paths, and confusing them breaks the diagnosis.</p>
+<p>The NVIDIA kernel driver can allocate its <strong>own</strong> pages. In public R535 source, that allocator starts with <code>GFP_KERNEL</code> and never adds <code>__GFP_MOVABLE</code>. Such driver-owned pages are unmovable and cannot be supplied from a <code>MIGRATE_CMA</code> pageblock.</p>
+<p>The driver can also <strong>import userspace memory</strong>. In the public RM path, userspace supplies a virtual address through an <code>NV01_MEMORY_SYSTEM_OS_DESCRIPTOR</code>; <code>RmCreateOsDescriptor()</code> passes that range to <code>os_lock_user_pages()</code>. Anonymous userspace pages are faulted with <code>GFP_HIGHUSER_MOVABLE</code>, which includes <code>__GFP_MOVABLE</code>, so they are eligible to occupy CMA before they are pinned.</p>
+<p>NVIDIA’s proprietary CUDA userspace implementation is not public. An independent clean-room NVIDIA backend built from traced RM ioctls corroborates one host-allocation sequence—anonymous <code>mmap()</code>, followed by the OS-descriptor import—but that is corroborating evidence, not an NVIDIA API contract. The stronger production evidence is the page itself: once the traced backing page was classified as <code>MIGRATE_CMA</code>, it could not have come from the driver’s <code>GFP_KERNEL</code> allocator. Its placement identifies it as movable userspace backing imported and pinned by the NVIDIA path.</p>
+<p>For the source-visible path that imports and locks existing userspace host memory, public R525.105.17 and R535.104.05 implement <code>os_lock_user_pages()</code> with flags like this:</p>
+<div class="expressive-code"><figure class="frame"><figcaption class="header"></figcaption><pre data-language="text"><code><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">FOLL_WRITE, when writable</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="FOLL_WRITE, when writable"><div></div></button></div></figure></div>
+<p>and calls the kernel’s page-pinning API. It does <strong>not</strong> add <code>FOLL_LONGTERM</code>.</p>
+<p>In public R555.42.02, the same function adds:</p>
+<div class="expressive-code"><figure class="frame"><figcaption class="header"></figcaption><pre data-language="text"><code><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">FOLL_LONGTERM on x86</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="FOLL_LONGTERM on x86"><div></div></button></div></figure></div>
+<p>That source difference is one of the most useful pieces of corroboration in the whole incident. It says that, in this R525/R535-era public host-registration path, NVIDIA could pin pages without declaring the long-term DMA lifetime that Linux uses to enforce special placement rules. It should not be read as proof that the proprietary production binary reached this exact wrapper.</p>
+<p>CUDA had successfully pinned the page, but the later RNIC registration failed. The page’s location explains why.</p>
+<hr>
+<h2 id="10-the-page-belonged-to-migrate_cma">10. The page belonged to <code>MIGRATE_CMA</code></h2>
+<p>Linux groups physical memory into pageblocks and assigns each pageblock a <strong>migratetype</strong>. The failing host page belonged to a pageblock marked:</p>
+<div class="expressive-code"><figure class="frame"><figcaption class="header"></figcaption><pre data-language="text"><code><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">MIGRATE_CMA</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="MIGRATE_CMA"><div></div></button></div></figure></div>
+<p>This is more precise than saying “the page had a migratable bit.” <code>MIGRATE_CMA</code> is a pageblock policy. Pages allocated from that block are expected to remain movable so the entire physical range can be reclaimed for a future contiguous allocation.</p>
+<p>The reconstructed diagnosis looked like this:</p>
+<div class="expressive-code"><figure class="frame"><figcaption class="header"></figcaption><pre data-language="text"><code><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">RECONSTRUCTED DIAGNOSIS LADDER</span></div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">Not original production output.</span></div></div><div class="ec-line"><div class="code">
+</div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">failed userspace address: 0x7f2c...</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">    </span></span><span style="--0:#ebdbb2;--1:#3c3836">|</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">    </span></span><span style="--0:#ebdbb2;--1:#3c3836">+-- /proc/&lt;pid&gt;/maps: host-backed VMA</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">    </span></span><span style="--0:#ebdbb2;--1:#3c3836">|</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">    </span></span><span style="--0:#ebdbb2;--1:#3c3836">+-- resolve backing page / PFN in kernel trace</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">    </span></span><span style="--0:#ebdbb2;--1:#3c3836">|</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">    </span></span><span style="--0:#ebdbb2;--1:#3c3836">+-- get_pageblock_migratetype(page) == MIGRATE_CMA</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">    </span></span><span style="--0:#ebdbb2;--1:#3c3836">|</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">    </span></span><span style="--0:#ebdbb2;--1:#3c3836">+-- PFN lies inside boot-reserved HugeTLB CMA area</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="RECONSTRUCTED DIAGNOSIS LADDERNot original production output.failed userspace address: 0x7f2c...    |    +-- /proc/<pid>/maps: host-backed VMA    |    +-- resolve backing page / PFN in kernel trace    |    +-- get_pageblock_migratetype(page) == MIGRATE_CMA    |    +-- PFN lies inside boot-reserved HugeTLB CMA area"><div></div></button></div></figure></div>
+<blockquote>
+<p>Why would NCCL host memory come from CMA on an H100 training node?</p>
+</blockquote>
+<p>Because the GPU node had inherited a memory policy designed for a very different fleet.</p>
+<hr>
+<h2 id="11-the-inherited-six-gigabyte-reserve">11. The inherited six-gigabyte reserve</h2>
+<p>The relevant boot configuration was approximately:</p>
+<div class="expressive-code"><figure class="frame"><figcaption class="header"></figcaption><pre data-language="text"><code><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">hugetlb_cma=6G</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="hugetlb_cma=6G"><div></div></button></div></figure></div>
+<p><code>hugetlb_cma</code> reserves CMA memory for dynamically allocating <strong>gigantic HugeTLB pages</strong>. On x86-64, the gigantic size is normally 1 GiB. A six-gigabyte request is therefore enough aggregate capacity to construct up to six such pages later without requiring six specific pages to be allocated at boot.</p>
+<p>On a NUMA system, <code>hugetlb_cma=6G</code> is not necessarily one six-gigabyte physical interval. Unless node-specific sizes are supplied, Linux apportions the aggregate request across online nodes. On a two-node host, that normally means up to roughly three GiB per node, subject to gigantic-page alignment and successful reservation. Per-node allocator state therefore affects whether a particular NCCL page lands in CMA.</p>
+<p>Until a HugeTLB user asks for that contiguous memory, Linux can lend each per-node reserve to ordinary movable pages.</p>
+<figure class="frame diagram">
+  <span class="frame-title">fig. 4 · a six-gigabyte promise, split across two nodes</span>
+  <div class="diagram-body">
+    <svg viewBox="0 0 720 330" role="img" aria-label="Diagram: the aggregate boot request hugetlb_cma equals six gigabytes is apportioned across two NUMA nodes as roughly three gigabytes of MIGRATE_CMA extents each. While no gigantic page is requested, ordinary movable pages temporarily occupy the reserve. When a one-gigabyte HugeTLB request later arrives on one node, the kernel migrates the temporary occupants out and returns one contiguous physical extent.">
+      <defs>
+        <marker id="p2f4a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <path d="M 0 0 L 10 5 L 0 10 z" fill="var(--krn)"/>
+        </marker>
+      </defs>
+      <g font-family="var(--font-mono)" font-size="11">
+        <text x="360" y="30" text-anchor="middle" fill="var(--muted)">aggregate boot request: hugetlb_cma=6G</text>
+        <rect x="40" y="48" width="300" height="92" fill="none" stroke="var(--muted)" stroke-width="1.2"/>
+        <text x="54" y="68" fill="var(--muted)">NUMA node 0</text>
+        <rect x="56" y="78" width="268" height="48" fill="var(--krn)" opacity="0.10"/>
+        <rect x="56" y="78" width="268" height="48" fill="none" stroke="var(--krn)" stroke-width="1.5"/>
+        <text x="190" y="96" text-anchor="middle" fill="var(--krn)">~3 GiB MIGRATE_CMA extents</text>
+        <g opacity="0.85">
+          <rect x="66" y="106" width="34" height="14" fill="var(--sec)" opacity="0.35"/>
+          <rect x="106" y="106" width="52" height="14" fill="var(--sec)" opacity="0.35"/>
+          <rect x="176" y="106" width="26" height="14" fill="var(--sec)" opacity="0.35"/>
+          <rect x="226" y="106" width="60" height="14" fill="var(--sec)" opacity="0.35"/>
+        </g>
+        <rect x="380" y="48" width="300" height="92" fill="none" stroke="var(--muted)" stroke-width="1.2"/>
+        <text x="394" y="68" fill="var(--muted)">NUMA node 1</text>
+        <rect x="396" y="78" width="268" height="48" fill="var(--krn)" opacity="0.10"/>
+        <rect x="396" y="78" width="268" height="48" fill="none" stroke="var(--krn)" stroke-width="1.5"/>
+        <text x="530" y="96" text-anchor="middle" fill="var(--krn)">~3 GiB MIGRATE_CMA extents</text>
+        <g opacity="0.85">
+          <rect x="406" y="106" width="44" height="14" fill="var(--sec)" opacity="0.35"/>
+          <rect x="470" y="106" width="30" height="14" fill="var(--sec)" opacity="0.35"/>
+          <rect x="520" y="106" width="58" height="14" fill="var(--sec)" opacity="0.35"/>
+        </g>
+        <text x="360" y="162" text-anchor="middle" font-size="10" fill="var(--muted)">temporary movable occupants, lent out while no gigantic page is needed</text>
+        <rect x="120" y="206" width="480" height="58" fill="var(--krn)" opacity="0.10"/>
+        <rect x="120" y="206" width="480" height="58" fill="none" stroke="var(--krn)" stroke-width="1.8"/>
+        <text x="360" y="230" text-anchor="middle" fill="var(--krn)">later: one 1 GiB HugeTLB request on one node</text>
+        <text x="360" y="249" text-anchor="middle" font-size="10" fill="var(--muted)">migrate occupants elsewhere · return one contiguous extent</text>
+      </g>
+      <g stroke="var(--krn)" stroke-width="1.4" fill="none" marker-end="url(#p2f4a)">
+        <path d="M 190 140 C 190 175, 240 195, 268 204"/>
+        <path d="M 530 140 C 530 175, 480 195, 452 204"/>
+      </g>
+      <text x="360" y="298" text-anchor="middle" font-family="var(--font-display)" font-size="11" fill="var(--accent)">the reserve works only while "temporary" stays true. every occupant must remain movable.</text>
+    </svg>
+    <p class="legend">
+      <span><span class="k" style="background:var(--krn)"></span>MIGRATE_CMA reserve</span>
+      <span><span class="k" style="background:var(--sec)"></span>ordinary movable occupants</span>
+    </p>
+  </div>
+</figure>
+<p>The reserve existed for web-serving machines—systems where dynamic gigantic pages and memory efficiency justified the policy. GPU training nodes shared enough of the kernel and boot configuration machinery to inherit it, even though they did not meaningfully need the reserve.</p>
+<p>That alone would make CMA placement possible. A second policy made it common.</p>
+<hr>
+<h2 id="12-the-allocator-intentionally-consumed-cma-first">12. The allocator intentionally consumed CMA first</h2>
+<p>The CMA-first policy made the placement frequent, but it was not required for the underlying bug. Stock Linux v6.6 already lets eligible movable allocations fall back to CMA when CMA pages make up more than half of a zone’s free pages. An unpatched kernel can therefore reproduce the mechanism under sufficient ordinary-memory pressure.</p>
+<p>A public Linux patch from July 2023 matches the remembered fleet policy closely: <strong>“mm: page_alloc: consume available CMA space first.”</strong> It is not proof of the exact internal patch deployed at Meta, but its policy and stated motivation are unusually close.</p>
+<p>Its motivation describes machines reserving CMA for potential HugeTLB users, ordinary movable allocations being allowed to use the space, and premature OOMs occurring because non-CMA memory filled while CMA remained free. The proposed fix was to allocate movable pages from CMA first because those pages could later be migrated out.</p>
+<p>The policy is locally sensible:</p>
+<div class="expressive-code"><figure class="frame"><figcaption class="header"></figcaption><pre data-language="text"><code><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">Movable allocation options:</span></div></div><div class="ec-line"><div class="code">
+</div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">1. CMA memory</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">   </span></span><span style="--0:#ebdbb2;--1:#3c3836">can later be evacuated for a contiguous request</span></div></div><div class="ec-line"><div class="code">
+</div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">2. ordinary memory</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">   </span></span><span style="--0:#ebdbb2;--1:#3c3836">needed by allocations that cannot use CMA</span></div></div><div class="ec-line"><div class="code">
+</div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">Prefer CMA first to preserve flexible ordinary memory.</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="Movable allocation options:1. CMA memory   can later be evacuated for a contiguous request2. ordinary memory   needed by allocations that cannot use CMAPrefer CMA first to preserve flexible ordinary memory."><div></div></button></div></figure></div>
+<p>On the web fleet, that improved memory utilization.</p>
+<p>On the GPU fleet, it increased the probability that a CUDA-mapped NCCL host buffer would be backed by a CMA page.</p>
+<p>The interaction was now fully assembled:</p>
+<div class="expressive-code"><figure class="frame"><figcaption class="header"></figcaption><pre data-language="text"><code><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">hugetlb_cma=6G</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">    </span></span><span style="--0:#ebdbb2;--1:#3c3836">|</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">    </span></span><span style="--0:#ebdbb2;--1:#3c3836">v</span></div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">movable allocations prefer CMA</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">    </span></span><span style="--0:#ebdbb2;--1:#3c3836">|</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">    </span></span><span style="--0:#ebdbb2;--1:#3c3836">v</span></div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">NCCL host buffer lands in MIGRATE_CMA pageblock</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">    </span></span><span style="--0:#ebdbb2;--1:#3c3836">|</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">    </span></span><span style="--0:#ebdbb2;--1:#3c3836">v</span></div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">CUDA pins it without FOLL_LONGTERM</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">    </span></span><span style="--0:#ebdbb2;--1:#3c3836">|</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">    </span></span><span style="--0:#ebdbb2;--1:#3c3836">v</span></div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">RDMA later requests a long-term pin</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="hugetlb_cma=6G    |    vmovable allocations prefer CMA    |    vNCCL host buffer lands in MIGRATE_CMA pageblock    |    vCUDA pins it without FOLL_LONGTERM    |    vRDMA later requests a long-term pin"><div></div></button></div></figure></div>
+<p>Part 3 explains the final two steps in kernel detail. The short version is that Linux must move a CMA page out of the reserve before allowing a long-term DMA pin. By the time RDMA asked, CUDA had already made that move impossible.</p>
+<hr>
+<h2 id="13-the-reconstructed-failing-stack">13. The reconstructed failing stack</h2>
+<p>The surviving host-memory path is source-consistent with this stack:</p>
+<div class="expressive-code"><figure class="frame"><figcaption class="header"></figcaption><pre data-language="text"><code><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">RECONSTRUCTED TRACE</span></div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">Derived from NCCL 2.17, Linux 6.x, and public NVIDIA source.</span></div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">Not original production output.</span></div></div><div class="ec-line"><div class="code">
+</div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">NCCL host protocol buffer</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">  </span></span><span style="--0:#ebdbb2;--1:#3c3836">ncclNetRegMr(type = NCCL_PTR_HOST)</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">    </span></span><span style="--0:#ebdbb2;--1:#3c3836">ncclIbRegMrDmaBuf(fd = -1)  // common NCCL helper; -1 selects ordinary MR</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">      </span></span><span style="--0:#ebdbb2;--1:#3c3836">wrap_ibv_reg_mr_iova2()</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">        </span></span><span style="--0:#ebdbb2;--1:#3c3836">mlx5_ib_reg_user_mr()</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">          </span></span><span style="--0:#ebdbb2;--1:#3c3836">ib_umem_get()</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">            </span></span><span style="--0:#ebdbb2;--1:#3c3836">pin_user_pages_fast(</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">                </span></span><span style="--0:#ebdbb2;--1:#3c3836">FOLL_WRITE | FOLL_LONGTERM)</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">              </span></span><span style="--0:#ebdbb2;--1:#3c3836">long-term GUP validation</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">                </span></span><span style="--0:#ebdbb2;--1:#3c3836">pageblock = MIGRATE_CMA</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">                </span></span><span style="--0:#ebdbb2;--1:#3c3836">migrate page out of CMA</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">                  </span></span><span style="--0:#ebdbb2;--1:#3c3836">existing CUDA pin prevents migration</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">                </span></span><span style="--0:#ebdbb2;--1:#3c3836">return -ENOMEM</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">          </span></span><span style="--0:#ebdbb2;--1:#3c3836">return ERR_PTR(-ENOMEM)</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">        </span></span><span style="--0:#ebdbb2;--1:#3c3836">return NULL</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">      </span></span><span style="--0:#ebdbb2;--1:#3c3836">errno = ENOMEM</span></div></div><div class="ec-line"><div class="code">
+</div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">NCCL WARN:</span></div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">Call to ibv_reg_mr_iova2 failed with error Cannot allocate memory</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="RECONSTRUCTED TRACEDerived from NCCL 2.17, Linux 6.x, and public NVIDIA source.Not original production output.NCCL host protocol buffer  ncclNetRegMr(type = NCCL_PTR_HOST)    ncclIbRegMrDmaBuf(fd = -1)  // common NCCL helper; -1 selects ordinary MR      wrap_ibv_reg_mr_iova2()        mlx5_ib_reg_user_mr()          ib_umem_get()            pin_user_pages_fast(                FOLL_WRITE | FOLL_LONGTERM)              long-term GUP validation                pageblock = MIGRATE_CMA                migrate page out of CMA                  existing CUDA pin prevents migration                return -ENOMEM          return ERR_PTR(-ENOMEM)        return NULL      errno = ENOMEMNCCL WARN:Call to ibv_reg_mr_iova2 failed with error Cannot allocate memory"><div></div></button></div></figure></div>
+<p>The exact GUP helper names vary across Linux versions. Depending on kernel generation and fast/slow-path behavior, the trace may include names such as <code>__gup_longterm_locked()</code>, <code>check_and_migrate_movable_pages()</code>, or <code>migrate_pages()</code>.</p>
+<p>The contract is stable even when the symbols move:</p>
+<div class="expressive-code"><figure class="frame"><figcaption class="header"></figcaption><pre data-language="text"><code><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">RDMA asks for a long-term pin</span></div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">Linux finds a CMA-backed page</span></div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">Linux tries to relocate it</span></div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">relocation cannot complete</span></div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">registration returns ENOMEM</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="RDMA asks for a long-term pinLinux finds a CMA-backed pageLinux tries to relocate itrelocation cannot completeregistration returns ENOMEM"><div></div></button></div></figure></div>
+<p>This is why the top-level error was so unhelpful. “Cannot allocate memory” did not mean “no free memory.” It meant “the kernel could not construct a valid long-lived mapping for this device.”</p>
+<hr>
+<h2 id="14-why-r535-and-dma-buf-helped-but-did-not-finish-the-job">14. Why R535 and DMA-BUF helped but did not finish the job</h2>
+<p>The rate reduction after the R535/DMA-BUF rollout is consistent with removing a separate failure class.</p>
+<p>Before the rollout, GPU buffers depended on <code>nvidia-peermem</code> and the P2P invalidation lifecycle. NVIDIA had a documented race in that family. Fixing or bypassing it should reduce failures.</p>
+<p>After the rollout, GPU buffers used DMA-BUF, but the host NCCL buffer remained:</p>
+<div class="expressive-code"><figure class="frame"><figcaption class="header"></figcaption><pre data-language="text"><code><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">host pointer</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">    </span></span><span style="--0:#ebdbb2;--1:#3c3836">-&gt; ordinary ibv_reg_mr_iova2()</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">    </span></span><span style="--0:#ebdbb2;--1:#3c3836">-&gt; ib_umem_get()</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">    </span></span><span style="--0:#ebdbb2;--1:#3c3836">-&gt; FOLL_LONGTERM</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="host pointer    -> ordinary ibv_reg_mr_iova2()    -> ib_umem_get()    -> FOLL_LONGTERM"><div></div></button></div></figure></div>
+<p>The public R535 NVIDIA host-page pin still did not request <code>FOLL_LONGTERM</code>, so the CMA ordering hazard remained possible.</p>
+<p>This gives us a clean two-bug model:</p>
+<div class="expressive-code"><figure class="frame"><figcaption class="header"></figcaption><pre data-language="text"><code><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">Bug class A: GPU peer-mapping lifecycle</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">    </span></span><span style="--0:#ebdbb2;--1:#3c3836">legacy nvidia-peermem / invalidation race</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">    </span></span><span style="--0:#ebdbb2;--1:#3c3836">reduced by vendor fix and DMA-BUF</span></div></div><div class="ec-line"><div class="code">
+</div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">Bug class B: CPU host page in CMA</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">    </span></span><span style="--0:#ebdbb2;--1:#3c3836">CUDA pin without long-term placement contract</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">    </span></span><span style="--0:#ebdbb2;--1:#3c3836">later RDMA long-term registration</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">    </span></span><span style="--0:#ebdbb2;--1:#3c3836">eliminated by removing HugeTLB CMA reserve</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="Bug class A: GPU peer-mapping lifecycle    legacy nvidia-peermem / invalidation race    reduced by vendor fix and DMA-BUFBug class B: CPU host page in CMA    CUDA pin without long-term placement contract    later RDMA long-term registration    eliminated by removing HugeTLB CMA reserve"><div></div></button></div></figure></div>
+<p>Both could surface at the NCCL layer as registration failures. One intervention reduced A. Only the final intervention removed B.</p>
+<hr>
+<h2 id="15-why-it-looked-random">15. Why it looked random</h2>
+<p>Once the physical page is chosen, the mechanism is not random. The choice of physical page is.</p>
+<p>The failure required several conditions to align:</p>
+<div class="expressive-code"><figure class="frame"><figcaption class="header"></figcaption><pre data-language="text"><code><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">1. NCCL creates or first uses a host buffer.</span></div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">2. Its pages are allocated from the HugeTLB CMA reserve.</span></div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">3. CUDA pins those pages first.</span></div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">4. RDMA registration happens later.</span></div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">5. Linux cannot migrate at least one page out of CMA.</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="1. NCCL creates or first uses a host buffer.2. Its pages are allocated from the HugeTLB CMA reserve.3. CUDA pins those pages first.4. RDMA registration happens later.5. Linux cannot migrate at least one page out of CMA."><div></div></button></div></figure></div>
+<p>Allocator state depends on:</p>
+<ul>
+<li>which NUMA node served the allocation;</li>
+<li>which free lists contained pages at that instant;</li>
+<li>whether the CMA-first policy was active;</li>
+<li>prior anonymous and page-cache allocations;</li>
+<li>checkpoint worker activity;</li>
+<li>timing of lazy connections or new communicators;</li>
+<li>and the lifetime of other pins and references.</li>
+</ul>
+<p>A retry changes most of that state. The same virtual address may receive different physical backing. A different rank may be the first to initialize a path. A checkpoint may begin a few milliseconds earlier or later.</p>
+<p>The observed randomness was physical-page placement hidden behind a stable virtual-address API.</p>
+<hr>
+<h2 id="16-what-checkpointing-probably-changed">16. What checkpointing probably changed</h2>
+<p>Checkpointing was an amplifier, not a prerequisite.</p>
+<p>We know that checkpointing used forked workers and that moving registration earlier reduced failures. We no longer have enough evidence to name one exclusive mechanism. Several are plausible and compatible:</p>
+<div class="expressive-code"><figure class="frame"><figcaption class="header"></figcaption><pre data-language="text"><code><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">checkpointing may have:</span></div></div><div class="ec-line"><div class="code">
+</div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">- changed allocator history and host-memory pressure;</span></div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">- increased page-cache and writeback activity;</span></div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">- retained mappings or references in forked workers;</span></div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">- overlapped peer-memory teardown;</span></div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">- caused a lazy NCCL path to initialize at an unlucky time.</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="checkpointing may have:- changed allocator history and host-memory pressure;- increased page-cache and writeback activity;- retained mappings or references in forked workers;- overlapped peer-memory teardown;- caused a lazy NCCL path to initialize at an unlucky time."><div></div></button></div></figure></div>
+<p>The later workload mattered because it removed checkpoint overlap and still produced the failure. That falsified the statement:</p>
+<div class="expressive-code"><figure class="frame"><figcaption class="header"></figcaption><pre data-language="text"><code><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">checkpointing is required</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="checkpointing is required"><div></div></button></div></figure></div>
+<p>It did not falsify:</p>
+<div class="expressive-code"><figure class="frame"><figcaption class="header"></figcaption><pre data-language="text"><code><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">checkpointing increases the probability</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="checkpointing increases the probability"><div></div></button></div></figure></div>
+<p>This incident is separate from the page-granular <code>MADV_DONTFORK</code> bug in <a href="/blog/four-bytes-one-page/">the four-byte-buffer post</a>. Both involve RDMA registration and checkpoint workers, but the mechanisms differ:</p>
+<div class="expressive-code"><figure class="frame"><figcaption class="header"></figcaption><pre data-language="text"><code><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">four-byte incident:</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">    </span></span><span style="--0:#ebdbb2;--1:#3c3836">libibverbs changes fork inheritance of an entire page</span></div></div><div class="ec-line"><div class="code">
+</div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">this incident:</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">    </span></span><span style="--0:#ebdbb2;--1:#3c3836">CUDA pins a CMA-backed page before RDMA requests long-term placement</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="four-byte incident:    libibverbs changes fork inheritance of an entire pagethis incident:    CUDA pins a CMA-backed page before RDMA requests long-term placement"><div></div></button></div></figure></div>
+<hr>
+<h2 id="17-the-one-variable-experiment">17. The one-variable experiment</h2>
+<p>The final production change was small:</p>
+<div class="expressive-code"><figure class="frame"><figcaption class="header"></figcaption><pre data-language="text"><code><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">before: hugetlb_cma=6G</span></div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">after:  hugetlb_cma=0</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="before: hugetlb_cma=6Gafter:  hugetlb_cma=0"><div></div></button></div></figure></div>
+<p>The kernel build, NVIDIA R535 setup, DMA-BUF mode, NCCL generation, and workload remained the same.</p>
+<p>The specific registration failure dropped to zero and stayed absent across the affected clusters for weeks and then months.</p>
+<p>That result was stronger evidence than the reconstructed stack: it removed the implicated reserve while leaving the kernel, driver setup, registration mode, and workload unchanged. The nearby public driver source could not establish the exact proprietary call path on its own.</p>
+<div class="expressive-code"><figure class="frame"><figcaption class="header"></figcaption><pre data-language="text"><code><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">CMA enabled</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">    </span></span><span style="--0:#ebdbb2;--1:#3c3836">-&gt; order of hundreds of failures in bad weeks</span></div></div><div class="ec-line"><div class="code">
+</div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">CMA disabled</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">    </span></span><span style="--0:#ebdbb2;--1:#3c3836">-&gt; no observed recurrence over weeks/months</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="CMA enabled    -> order of hundreds of failures in bad weeksCMA disabled    -> no observed recurrence over weeks/months"><div></div></button></div></figure></div>
+<p>The fix did not make <code>ibv_reg_mr_iova2()</code> more tolerant. It prevented the problematic page placement from existing on training nodes.</p>
+<hr>
+<h2 id="18-the-causal-chain">18. The causal chain</h2>
+<p>The final incident fits in one diagram:</p>
+<figure class="frame diagram">
+  <span class="frame-title">fig. 5 · the causal chain, policy to log line</span>
+  <div class="diagram-body">
+    <svg viewBox="0 0 720 520" role="img" aria-label="Diagram: the full causal chain. A web-fleet requirement for dynamic one-gigabyte HugeTLB pages becomes the shared boot policy hugetlb_cma equals six gigabytes. The allocator policy consumes CMA first, so an NCCL CPU host buffer lands in a MIGRATE_CMA pageblock. CUDA maps and pins that host page without declaring FOLL_LONGTERM. NCCL later registers the same range with the ConnectX RNIC, and RDMA requests FOLL_LONGTERM. Linux must migrate the page out of CMA, the existing pin prevents migration, and the result is ENOMEM, printed as Call to ibv_reg_mr_iova2 failed.">
+      <defs>
+        <marker id="p2f5a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <path d="M 0 0 L 10 5 L 0 10 z" fill="var(--muted)"/>
+        </marker>
+      </defs>
+      <g font-family="var(--font-mono)" font-size="11">
+        <rect x="180" y="24" width="380" height="40" fill="var(--krn)" opacity="0.10"/>
+        <rect x="180" y="24" width="380" height="40" fill="none" stroke="var(--krn)" stroke-width="1.4"/>
+        <text x="370" y="41" text-anchor="middle" fill="var(--krn)">web-fleet requirement</text>
+        <text x="370" y="57" text-anchor="middle" font-size="10" fill="var(--muted)">dynamic 1 GiB HugeTLB pages</text>
+        <rect x="180" y="86" width="380" height="34" fill="var(--krn)" opacity="0.10"/>
+        <rect x="180" y="86" width="380" height="34" fill="none" stroke="var(--krn)" stroke-width="1.4"/>
+        <text x="370" y="107" text-anchor="middle" fill="var(--krn)">shared boot policy: hugetlb_cma=6G</text>
+        <rect x="180" y="142" width="380" height="34" fill="var(--krn)" opacity="0.10"/>
+        <rect x="180" y="142" width="380" height="34" fill="none" stroke="var(--krn)" stroke-width="1.4"/>
+        <text x="370" y="163" text-anchor="middle" fill="var(--krn)">allocator policy consumes CMA first</text>
+        <rect x="180" y="198" width="380" height="34" fill="var(--sec)" opacity="0.10"/>
+        <rect x="180" y="198" width="380" height="34" fill="none" stroke="var(--sec)" stroke-width="1.4"/>
+        <text x="370" y="219" text-anchor="middle" fill="var(--sec)">NCCL host buffer lands in MIGRATE_CMA</text>
+        <rect x="180" y="254" width="380" height="40" fill="var(--ldr)" opacity="0.10"/>
+        <rect x="180" y="254" width="380" height="40" fill="none" stroke="var(--ldr)" stroke-width="1.4"/>
+        <text x="370" y="271" text-anchor="middle" fill="var(--ldr)">CUDA maps and pins the host page</text>
+        <text x="370" y="287" text-anchor="middle" font-size="10" fill="var(--muted)">without declaring FOLL_LONGTERM</text>
+        <rect x="180" y="316" width="380" height="40" fill="var(--seg)" opacity="0.10"/>
+        <rect x="180" y="316" width="380" height="40" fill="none" stroke="var(--seg)" stroke-width="1.4"/>
+        <text x="370" y="333" text-anchor="middle" fill="var(--seg)">NCCL registers the same range with ConnectX</text>
+        <text x="370" y="349" text-anchor="middle" font-size="10" fill="var(--muted)">RDMA requests FOLL_LONGTERM</text>
+        <rect x="180" y="378" width="380" height="40" fill="var(--krn)" opacity="0.10"/>
+        <rect x="180" y="378" width="380" height="40" fill="none" stroke="var(--krn)" stroke-width="1.4"/>
+        <text x="370" y="395" text-anchor="middle" fill="var(--krn)">Linux must migrate the page out of CMA</text>
+        <text x="370" y="411" text-anchor="middle" font-size="10" fill="var(--muted)">the existing pin prevents migration</text>
+        <rect x="180" y="440" width="380" height="40" fill="var(--accent)" opacity="0.14"/>
+        <rect x="180" y="440" width="380" height="40" fill="none" stroke="var(--accent)" stroke-width="1.8"/>
+        <text x="370" y="457" text-anchor="middle" fill="var(--accent)">-ENOMEM</text>
+        <text x="370" y="473" text-anchor="middle" font-size="10" fill="var(--accent)">"Call to ibv_reg_mr_iova2 failed"</text>
+      </g>
+      <g stroke="var(--muted)" stroke-width="1.3" fill="none" marker-end="url(#p2f5a)">
+        <path d="M 370 64 L 370 82"/>
+        <path d="M 370 120 L 370 138"/>
+        <path d="M 370 176 L 370 194"/>
+        <path d="M 370 232 L 370 250"/>
+        <path d="M 370 294 L 370 312"/>
+        <path d="M 370 356 L 370 374"/>
+        <path d="M 370 418 L 370 436"/>
+      </g>
+      <g font-family="var(--font-display)" font-size="10" fill="var(--muted)" text-anchor="end">
+        <text x="168" y="46">another fleet's need</text>
+        <text x="168" y="108">inherited config</text>
+        <text x="168" y="164">a sensible optimization</text>
+        <text x="168" y="220">allocator luck</text>
+        <text x="168" y="276">NVIDIA driver</text>
+        <text x="168" y="338">NCCL + RDMA core</text>
+        <text x="168" y="400">Linux MM</text>
+        <text x="168" y="462">what the operator saw</text>
+      </g>
+      <text x="360" y="506" text-anchor="middle" font-family="var(--font-display)" font-size="11" fill="var(--accent)">the operator sees the last box. the cause lives seven boxes up, in another fleet's flags.</text>
+    </svg>
+    <p class="legend">
+      <span><span class="k" style="background:var(--krn)"></span>kernel / boot policy</span>
+      <span><span class="k" style="background:var(--sec)"></span>host memory placement</span>
+      <span><span class="k" style="background:var(--ldr)"></span>CUDA</span>
+      <span><span class="k" style="background:var(--seg)"></span>RDMA</span>
+      <span><span class="k" style="background:var(--accent)"></span>the failure</span>
+    </p>
+  </div>
+</figure>
+<p>Around that chain sat a second real defect—the legacy NVIDIA P2P teardown race—which made the chronology harder to read and made partial fixes look complete.</p>
+<hr>
+<h2 id="19-what-the-incident-changed-in-how-i-debug-registration-failures">19. What the incident changed in how I debug registration failures</h2>
+<h3 id="the-transport-label-is-not-the-allocation-type">The transport label is not the allocation type</h3>
+<p><code>GDRDMA</code> does not prove that the failed pointer is VRAM. Instrument the pointer type, allocation owner, direction, protocol, and size.</p>
+<p>A useful registration log should include:</p>
+<div class="expressive-code"><figure class="frame"><figcaption class="header"></figcaption><pre data-language="text"><code><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">address</span></div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">length</span></div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">host vs CUDA</span></div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">send vs receive</span></div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">LL / LL128 / SIMPLE</span></div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">ordinary MR vs DMA-BUF MR</span></div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">underlying errno</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="addresslengthhost vs CUDAsend vs receiveLL / LL128 / SIMPLEordinary MR vs DMA-BUF MRunderlying errno"><div></div></button></div></figure></div>
+<h3 id="enomem-needs-provenance"><code>ENOMEM</code> needs provenance</h3>
+<p>The error should preserve the deepest failing layer:</p>
+<div class="expressive-code"><figure class="frame"><figcaption class="header"></figcaption><pre data-language="text"><code><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">memlock accounting?</span></div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">GUP pin?</span></div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">page migration?</span></div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">DMA map?</span></div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">BAR map?</span></div></div><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">MKey allocation?</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="memlock accounting?GUP pin?page migration?DMA map?BAR map?MKey allocation?"><div></div></button></div></figure></div>
+<p>Collapsing all of them to <code>ncclSystemError</code> removes the information needed to distinguish them.</p>
+<h3 id="a-successful-partial-fix-can-hide-a-second-bug">A successful partial fix can hide a second bug</h3>
+<p>The NVIDIA patch and DMA-BUF rollout were not wrong. They removed real risk. The mistake would have been to infer that every later error with the same top-level text had the same cause.</p>
+<h3 id="configuration-is-an-interface">Configuration is an interface</h3>
+<p>A boot argument chosen for web servers changed which physical pages backed NCCL host buffers on H100 nodes. Shared boot configuration therefore needs to be checked against the workloads of each fleet.</p>
+<h3 id="production-observability-can-be-the-experiment">Production observability can be the experiment</h3>
+<p>When hardware is too expensive and the trigger too rare for a reserved lab, the debugging loop becomes:</p>
+<div class="expressive-code"><figure class="frame"><figcaption class="header"></figcaption><pre data-language="text"><code><div class="ec-line"><div class="code"><span style="--0:#ebdbb2;--1:#3c3836">form a narrower hypothesis</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">    </span></span><span style="--0:#ebdbb2;--1:#3c3836">-&gt; deploy a selective probe</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">    </span></span><span style="--0:#ebdbb2;--1:#3c3836">-&gt; wait for a natural failure</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#ebdbb2;--1:#3c3836">    </span></span><span style="--0:#ebdbb2;--1:#3c3836">-&gt; preserve one more layer</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="form a narrower hypothesis    -> deploy a selective probe    -> wait for a natural failure    -> preserve one more layer"><div></div></button></div></figure></div>
+<p>Retsnoop made that loop fast enough to use across real workloads.</p>
+<hr>
+<h2 id="20-what-remains-uncertain">20. What remains uncertain</h2>
+<p>The root mechanism is strong, but the historical record has limits.</p>
+<p>Known from the incident:</p>
+<ul>
+<li>R525-era memory registrations failed intermittently.</li>
+<li>failures correlated with checkpointing but later occurred without it;</li>
+<li>NVIDIA supplied a P2P-related fix that reduced the rate;</li>
+<li>R535 and DMA-BUF reduced the rate again;</li>
+<li>the surviving failed pointer was host memory;</li>
+<li>its backing page belonged to <code>MIGRATE_CMA</code>;</li>
+<li>the fleet had an inherited approximately six-gigabyte HugeTLB CMA reserve;</li>
+<li>disabling that reserve was the only final change;</li>
+<li>the failure did not recur for weeks or months.</li>
+</ul>
+<p>Verified from public source:</p>
+<ul>
+<li>NCCL 2.17 keeps a send-side LL buffer in host memory under GDR;</li>
+<li>same-process host memory is CUDA mapped;</li>
+<li>host buffers use ordinary MR registration in stock NCCL;</li>
+<li>RDMA host registration uses <code>FOLL_LONGTERM</code>;</li>
+<li>the public NVIDIA RM OS-descriptor path imports a userspace VA through <code>os_lock_user_pages()</code>;</li>
+<li>anonymous userspace faults use movable allocation flags, while NVIDIA’s driver-owned <code>GFP_KERNEL</code> pages do not;</li>
+<li>public NVIDIA R525/R535 host pinning lacks <code>FOLL_LONGTERM</code>;</li>
+<li>public R555 adds it;</li>
+<li>Linux migrates long-term-unpinnable CMA pages;</li>
+<li>NVIDIA documented a separate P2P invalidation/put-pages race;</li>
+<li>the public CMA-first patch was motivated by HugeTLB reserves across a large fleet.</li>
+</ul>
+<p>Reconstructed:</p>
+<ul>
+<li>the exact production buffer was <code>NCCL_PROTO_LL</code> rather than another NCCL host buffer;</li>
+<li>the precise symbol sequence inside the production kernel;</li>
+<li>which checkpoint activity most increased the probability;</li>
+<li>whether the private NVIDIA patch was exactly the publicly documented persistent-P2P change.</li>
+</ul>
+<hr>
+<div id="epilogue"></div>
+<p><a href="/blog/pinned-memory-still-needs-to-move/">Part 3</a> follows the two pinning calls into Linux: why RDMA needed the page to move, why the earlier CUDA pin prevented it, and how the failure became <code>ENOMEM</code>.</p>
+<hr>
+<h2 id="source-map">Source map</h2>
+<ul>
+<li>NCCL 2.17.1, <a href="https://github.com/NVIDIA/nccl/blob/v2.17.1-1/src/transport/net.cc"><code>src/transport/net.cc</code></a>: host/device protocol-buffer placement and ordinary-versus-DMA-BUF registration.</li>
+<li>NCCL 2.17.1, <a href="https://github.com/NVIDIA/nccl/blob/v2.17.1-1/src/include/alloc.h"><code>src/include/alloc.h</code></a>: CUDA mapped host allocation.</li>
+<li>NCCL 2.17.1, <a href="https://github.com/NVIDIA/nccl/blob/v2.17.1-1/src/misc/shmutils.cc"><code>src/misc/shmutils.cc</code></a>: shared host mappings and <code>cudaHostRegister()</code>.</li>
+<li>NCCL 2.17.1, <a href="https://github.com/NVIDIA/nccl/blob/v2.17.1-1/src/transport/net_ib.cc"><code>src/transport/net_ib.cc</code></a>: <code>ibv_reg_mr_iova2()</code> and <code>ibv_reg_dmabuf_mr()</code> wrappers.</li>
+<li>NCCL 2.17.1, <a href="https://github.com/NVIDIA/nccl/blob/v2.17.1-1/src/init.cc"><code>src/init.cc</code></a>: CUDA-driver/device DMA-BUF capability probing.</li>
+<li>NVIDIA GPU Operator, <a href="https://docs.nvidia.com/datacenter/cloud-native/gpu-operator/latest/gpu-operator-rdma.html">GPUDirect RDMA prerequisites</a>: complete DMA-BUF stack prerequisites.</li>
+<li>NVIDIA, <a href="https://docs.nvidia.com/cuda/gpudirect-rdma/#changes-in-cuda-12-2">GPUDirect RDMA changes in CUDA 12.2</a>: the P2P invalidation/put-pages race and persistent APIs.</li>
+<li>NVIDIA open modules, <a href="https://github.com/NVIDIA/open-gpu-kernel-modules/blob/525.105.17/kernel-open/nvidia/os-mlock.c"><code>os-mlock.c</code> in R525.105.17</a>, <a href="https://github.com/NVIDIA/open-gpu-kernel-modules/blob/535.104.05/kernel-open/nvidia/os-mlock.c"><code>R535.104.05</code></a>, and <a href="https://github.com/NVIDIA/open-gpu-kernel-modules/blob/555.42.02/kernel-open/nvidia/os-mlock.c"><code>R555.42.02</code></a>: the host-page pinning flag change.</li>
+<li>NVIDIA open modules R535, <a href="https://github.com/NVIDIA/open-gpu-kernel-modules/blob/535.104.05/src/nvidia/arch/nvalloc/unix/src/escape.c"><code>escape.c</code></a>, <a href="https://github.com/NVIDIA/open-gpu-kernel-modules/blob/535.104.05/kernel-open/common/inc/nv-linux.h"><code>nv-linux.h</code></a>, and <a href="https://github.com/NVIDIA/open-gpu-kernel-modules/blob/535.104.05/kernel-open/nvidia/nv-vm.c"><code>nv-vm.c</code></a>: userspace OS-descriptor import versus the driver’s own <code>GFP_KERNEL</code> allocation path.</li>
+<li>Linux v6.6, <a href="https://github.com/torvalds/linux/blob/v6.6/mm/memory.c"><code>mm/memory.c</code></a>, <a href="https://github.com/torvalds/linux/blob/v6.6/include/linux/highmem.h"><code>include/linux/highmem.h</code></a>, and <a href="https://github.com/torvalds/linux/blob/v6.6/include/linux/gfp_types.h"><code>include/linux/gfp_types.h</code></a>: anonymous page faults use <code>GFP_HIGHUSER_MOVABLE</code>, which includes <code>__GFP_MOVABLE</code>.</li>
+<li>tinygrad, <a href="https://github.com/tinygrad/tinygrad/blob/07268b724fe63e45ba33be193ee679dbf02b163f/tinygrad/runtime/ops_nv.py"><code>tinygrad/runtime/ops_nv.py</code></a>: independent clean-room corroboration of anonymous host mapping followed by NVIDIA OS-descriptor import; not an official libcuda specification.</li>
+<li>Linux v6.6, <a href="https://github.com/torvalds/linux/blob/v6.6/drivers/infiniband/core/umem.c"><code>drivers/infiniband/core/umem.c</code></a>: memlock accounting followed by RDMA’s <code>FOLL_LONGTERM</code> host registration.</li>
+<li>Linux v6.6, <a href="https://github.com/torvalds/linux/blob/v6.6/mm/page_alloc.c"><code>mm/page_alloc.c</code></a>: stock conditional CMA fallback for movable allocations.</li>
+<li>Linux v6.6, <a href="https://github.com/torvalds/linux/blob/v6.6/mm/hugetlb.c"><code>mm/hugetlb.c</code></a>: distribution of a global <code>hugetlb_cma</code> request across online NUMA nodes.</li>
+<li>Linux kernel parameters, <a href="https://www.kernel.org/doc/html/v6.6/admin-guide/kernel-parameters.html"><code>hugetlb_cma</code></a>: CMA reserved for gigantic HugeTLB allocation.</li>
+<li>Johannes Weiner, <a href="https://lkml.iu.edu/hypermail/linux/kernel/2307.3/04508.html"><code>mm: page_alloc: consume available CMA space first</code></a>: the CMA-first policy and its fleet/HugeTLB motivation.</li>
+<li>Andrii Nakryiko, <a href="https://github.com/anakryiko/retsnoop">retsnoop</a>: selective error-path kernel tracing.</li>
+<li>Meta Engineering, <a href="https://engineering.fb.com/2024/03/12/data-center-engineering/building-metas-genai-infrastructure/">Building Meta’s GenAI Infrastructure</a>: public context for the scale and Grand Teton/H100 deployment.</li>
+<li>PyTorch forum, <a href="https://discuss.pytorch.org/t/pytorch-ddp-nccl-error-call-to-ibv-reg-mr-failed-with-error-cannot-allocate-memory/191767">representative NCCL <code>ibv_reg_mr</code> <code>ENOMEM</code> signature</a>: an example of the generic surface error, not evidence of this root cause.</li>
+</ul>
+</div><div class="frame series-nav"><span class="frame-title">series · Memory Registration, All the Way Down</span><span class="frame-tag">part 2 of 3</span><div class="series-nav-links"><a href="/series/memory-registration-all-the-way-down/">all parts</a><a href="/blog/nic-writes-directly-into-gpu-memory/">← Part 1: howtf does a NIC write directly into GPU memory?</a><a href="/blog/pinned-memory-still-needs-to-move/">Part 3: howtf can pinned memory still need to move? →</a></div></div><nav class="frame series-nav related-reading" aria-label="Related reading"><span class="frame-title">related reading</span><div class="series-nav-links"><a href="/blog/four-bytes-one-page/">howtf did a four-byte buffer crash the checkpoint worker?</a><a href="/blog/close-is-not-a-message/">howtf did the training job hang after the training was done?</a><a href="/blog/asking-the-clock-to-slow-down/">howtf did the clock just keep slowing down?</a><a href="/topics/rdma/">RDMA deep dives</a></div></nav><div style="margin-top:1.5rem"><section class="subscribe" aria-labelledby="subscribe-heading"><div class="subscribe-intro"><h2 id="subscribe-heading" class="frame-title">subscribe</h2><div class="subscribe-links"><a href="https://www.linkedin.com/in/shde/">LinkedIn</a></div></div><form class="subscribe-form" action="https://buttondown.com/api/emails/embed-subscribe/howtf" method="post" target="_blank"><label for="nl-email">a deep dive every month or two:</label><div class="subscribe-fields"><input id="nl-email" type="email" name="email" required autocomplete="email" placeholder="you@example.com"><button type="submit">follow</button></div></form></section></div></article></div></main><dialog class="contents-dialog" aria-label="Article contents"><header class="dialog-header"><span>backtrace</span><button data-close-dialog aria-label="Close contents">Close ×</button></header><nav class="contents-list" aria-label="Jump to section"></nav></dialog><dialog class="figure-dialog" aria-label="Expanded diagram"><header class="dialog-header"><span class="inspection-title">Diagram</span><div><button data-inspect-size aria-pressed="false">Actual size</button><button data-close-dialog aria-label="Close diagram">Close ×</button></div></header><div class="inspection-content"></div></dialog><footer class="site-footer"><nav aria-label="Footer navigation"><a href="/privacy/">Privacy</a> · <a href="#top">Back to top ↑</a></nav></footer><script type="module">var e=[...document.querySelectorAll(`.theme-toggle`)],t=()=>{let t=document.documentElement.dataset.theme===`dark`;document.querySelectorAll(`[data-theme-name]`).forEach(e=>e.textContent=t?`Dark`:`Light`),e.forEach(e=>e.setAttribute(`aria-label`,`Switch to ${t?`light`:`dark`} theme`))};e.forEach(e=>e.addEventListener(`click`,()=>{let e=document.documentElement.dataset.theme===`dark`?`light`:`dark`;document.documentElement.dataset.theme=e;try{localStorage.setItem(`howtf-theme`,e)}catch{}t()})),matchMedia(`(prefers-color-scheme: dark)`).addEventListener(`change`,e=>{try{let e=localStorage.getItem(`howtf-theme`);if(e===`dark`||e===`light`)return}catch{}document.documentElement.dataset.theme=e.matches?`dark`:`light`,t()}),t();</script></body></html><script type="module" src="/_astro/_...slug_.astro_astro_type_script_index_0_lang.2E6PLGbz.js"></script>

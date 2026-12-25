@@ -1,0 +1,49 @@
+# howtf.io
+
+> Systems-engineering deep dives by Deep Shah. Every post reconstructs a real
+> production failure from the bottom of the stack (linkers, loaders, RDMA,
+> GPUDirect, NCCL, Linux memory management, TCP socket semantics), verifies
+> the mechanism against public source with pinned commits, and ships a
+> runnable reproducer.
+
+Topics: RDMA, InfiniBand, libibverbs, GPUDirect, NCCL, ELF, linkers, dynamic
+loading, Linux kernel, fork(), file descriptors, TCP, memory registration,
+GPU training infrastructure, production debugging.
+
+## Posts
+
+- [howtf does ./app reach main()?](https://howtf.io/blog/ELF-Linking-101/):
+  Trace one command from keystroke to main(), through the kernel, loader, and PLT/GOT, until two classic deploy errors stop being mysterious. Linking & Loading, Part 1.
+- [howtf can a device be both present and not found?](https://howtf.io/blog/split-state-linking/):
+  A recurring production SEV, an RDMA device that was present and not found, and the decades-old linker rule that split one library's state into two. An InfiniBand deep dive from the linker's side. Part 2 of Linking & Loading.
+- [howtf did a four-byte buffer crash the checkpoint worker?](https://howtf.io/blog/four-bytes-one-page/):
+  An RDMA deep dive: a GPUDirect visibility fence registered four bytes of host memory, and forked children started segfaulting on pointers the parent could read fine. The page-granular fork rule hiding under ibv_reg_mr().
+- [howtf did the training job hang after the training was done?](https://howtf.io/blog/close-is-not-a-message/):
+  An NCCL 2.17.1 deep dive: an abort path waiting for a peer-visible close, a file descriptor duplicated by fork(), and the shutdown() that 2.18.1 added.
+- [howtf does a NIC write directly into GPU memory?](https://howtf.io/blog/nic-writes-directly-into-gpu-memory/):
+  A ground-up walk through DMA, RDMA, PCIe BARs, memory registration, MKeys, nvidia-peermem, and DMA-BUF. Part 1 of Memory Registration, All the Way Down.
+- [howtf did a GPU memory-registration error come from host RAM?](https://howtf.io/blog/gpu-registration-failure-from-host-ram/):
+  A production debugging story across NCCL, ConnectX, nvidia-peermem, DMA-BUF, retsnoop, and an inherited six-gigabyte CMA reserve. Part 2 of Memory Registration, All the Way Down.
+- [howtf can pinned memory still need to move?](https://howtf.io/blog/pinned-memory-still-needs-to-move/):
+  The Linux memory-management mechanism underneath the incident: pages, pageblocks, CMA, FOLL_PIN, FOLL_LONGTERM, migration, and the second pin that returned ENOMEM. Part 3 of Memory Registration, All the Way Down.
+- [howtf did the clock just keep slowing down?](https://howtf.io/blog/asking-the-clock-to-slow-down/):
+  An ESXi timekeeping story: PTP through a Linux service VM, a pulse-per-second experiment, a 100 ms adjustment cadence, and the unsigned temporary in that refactor that corrupted every negative clock correction.
+
+## Series
+
+- [Linking & Loading](https://howtf.io/series/linking-and-loading/): 2 parts.
+- [Memory Registration, All the Way Down](https://howtf.io/series/memory-registration-all-the-way-down/): 3 parts.
+
+## Topic hubs
+
+- [RDMA deep dives](https://howtf.io/topics/rdma/): all RDMA/InfiniBand posts.
+
+## Reproducers
+
+- [Demo code](https://github.com/dshah133/howtf-examples): container-based
+  reproducers for every post (MIT licensed).
+
+## Full content
+
+- [llms-full.txt](https://howtf.io/llms-full.txt): every post's complete markdown.
+- [RSS](https://howtf.io/rss.xml): full-content feed.
